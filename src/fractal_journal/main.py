@@ -3,8 +3,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, ClassVar
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from fractal_journal.ai_review import DecisionReviewResult, DecisionReviewStatus
@@ -41,6 +42,22 @@ from fractal_journal.hermes_review import DecisionReviewer, create_hermes_review
 from fractal_journal.kis_auth import KisCredentials, load_credentials
 from fractal_journal.kis_daily_history import DAILY_TIMEFRAME
 from fractal_journal.kis_provider import KisOhlcvProvider
+from fractal_journal.practice_bank import BankUnavailableError, FileProblemBank
+from fractal_journal.practice_models import (
+    ActionCreate,
+    BankSummary,
+    BigPictureCreate,
+    FinishCreate,
+    IntegrityEventCreate,
+    MarketChoice,
+    PracticeSessionView,
+    PracticeStats,
+)
+from fractal_journal.practice_service import PracticeError, PracticeService
+from fractal_journal.practice_store import (
+    FilePracticeStore,
+    PracticeSessionNotFoundError,
+)
 from fractal_journal.provider import FixtureOhlcvProvider, OhlcvProvider
 from fractal_journal.review_service import DecisionReviewService
 from fractal_journal.schemas import (
@@ -85,6 +102,7 @@ class AppServices:
     daily_query_source: KisDailyQuerySource
     universe_query_store: FileUniverseQueryStore
     universe_query_service: HermesUniverseQueryService
+    practice_service: PracticeService
 
 
 def build_ohlcv_provider(
@@ -199,6 +217,10 @@ def create_app(
             universe_query_service
             or create_universe_query_service(resolved_settings)
         ),
+        practice_service=PracticeService(
+            FileProblemBank(resolved_settings.practice_bank_path),
+            FilePracticeStore(resolved_settings.data_dir),
+        ),
         daily_query_source=(
             # An injected provider (tests) bypasses credential-based assembly
             # and keeps the KIS-named cache directory, as before.
@@ -248,6 +270,7 @@ def _register_routes(app: FastAPI, services: AppServices) -> None:
     _register_review_history_routes(app, services)
     _register_chart_query_routes(app, services)
     _register_universe_query_routes(app, services)
+    _register_practice_routes(app, services)
 
 
 def _register_core_routes(app: FastAPI, services: AppServices) -> None:
@@ -685,6 +708,102 @@ def _register_universe_query_routes(app: FastAPI, services: AppServices) -> None
                 limit=limit,
             ),
         )
+
+
+class PracticeSessionCreate(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    market: MarketChoice = "any"
+
+
+def _install_practice_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(PracticeSessionNotFoundError)
+    async def practice_not_found(
+        _: Request,
+        exc: PracticeSessionNotFoundError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"detail": f"practice_session_not_found:{exc.session_id}"},
+        )
+
+    @app.exception_handler(BankUnavailableError)
+    async def practice_bank_unavailable(
+        _: Request,
+        exc: BankUnavailableError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": str(exc)},
+        )
+
+    @app.exception_handler(PracticeError)
+    async def practice_error(_: Request, exc: PracticeError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status, content={"detail": exc.code})
+
+
+def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
+    """Replay trading practice — stored apart from captures (practice_replay)."""
+    practice = services.practice_service
+    _install_practice_error_handlers(app)
+
+    @app.get("/api/practice/bank")
+    def practice_bank(
+        _: Annotated[None, Depends(_check_auth(services))],
+    ) -> BankSummary:
+        return practice.bank_summary()
+
+    @app.get("/api/practice/stats")
+    def practice_stats(
+        _: Annotated[None, Depends(_check_auth(services))],
+    ) -> PracticeStats:
+        return practice.stats()
+
+    @app.post("/api/practice/sessions", status_code=status.HTTP_201_CREATED)
+    def create_practice_session(
+        payload: PracticeSessionCreate,
+        _: Annotated[None, Depends(_check_write_auth(services))],
+    ) -> PracticeSessionView:
+        return practice.view(practice.create_session(payload.market))
+
+    @app.get("/api/practice/sessions/{session_id}")
+    def get_practice_session(
+        session_id: str,
+        _: Annotated[None, Depends(_check_auth(services))],
+    ) -> PracticeSessionView:
+        return practice.view(practice.get(session_id))
+
+    @app.post("/api/practice/sessions/{session_id}/big-picture")
+    def lock_practice_big_picture(
+        session_id: str,
+        payload: BigPictureCreate,
+        _: Annotated[None, Depends(_check_write_auth(services))],
+    ) -> PracticeSessionView:
+        return practice.view(practice.lock_big_picture(session_id, payload))
+
+    @app.post("/api/practice/sessions/{session_id}/actions")
+    def add_practice_action(
+        session_id: str,
+        payload: ActionCreate,
+        _: Annotated[None, Depends(_check_write_auth(services))],
+    ) -> PracticeSessionView:
+        return practice.view(practice.add_action(session_id, payload))
+
+    @app.post("/api/practice/sessions/{session_id}/integrity")
+    def add_practice_integrity(
+        session_id: str,
+        payload: IntegrityEventCreate,
+        _: Annotated[None, Depends(_check_write_auth(services))],
+    ) -> PracticeSessionView:
+        return practice.view(practice.add_integrity(session_id, payload))
+
+    @app.post("/api/practice/sessions/{session_id}/finish")
+    def finish_practice_session(
+        session_id: str,
+        payload: FinishCreate,
+        _: Annotated[None, Depends(_check_write_auth(services))],
+    ) -> PracticeSessionView:
+        return practice.view(practice.finish(session_id, payload))
 
 
 AuthDependency = Callable[[str | None, str | None], None]

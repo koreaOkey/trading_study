@@ -68,6 +68,13 @@ ignore = [
 fixable = ["ALL"]
 
 [tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = [
+    "C901",
+    "INP001",
+    "PLR0912",
+    "PLR0915",
+    "T201",
+]
 "tests/**/*.py" = [
     "ARG",
     "D",

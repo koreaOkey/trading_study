@@ -52,6 +52,14 @@ class Settings(BaseSettings):
         default=Path("/home/lee/trading-ta-knowledge/out/cross_base_rate.json"),
         validation_alias="TRFJ_UNIVERSE_BASE_RATE_PATH",
     )
+    # Regenerable (scripts/build_practice_bank.py), so it lives outside the
+    # auto-synced data dir; practice sessions themselves stay in data_dir.
+    practice_bank_path: Path = Field(
+        default=Path(
+            "/home/lee/.local/share/tradingview-fractal-replay-journal/practice/problem_bank.json",
+        ),
+        validation_alias="TRFJ_PRACTICE_BANK_PATH",
+    )
     hermes_python_path: Path = Field(
         default=Path("/home/lee/hermes-agent/venv/bin/python3"),
         validation_alias="TRFJ_HERMES_PYTHON_PATH",
