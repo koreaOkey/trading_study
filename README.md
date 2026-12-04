@@ -219,6 +219,16 @@ The API token, draft, draggable position, and any retry payload use
 put credentials or other secrets in Decision note: the journal UI runs inside the
 TradingView page, which can observe browser input events.
 
+## Replay trading practice
+
+The overlay's **매매 연습** tab runs a separate practice mode: a random past
+big-move day (KR + US theme stocks and ETFs) is loaded into Bar Replay, the
+big picture is locked first, then 1-minute long/short trades are scored against
+the day's revealed bars. Sessions are stored under `practice/sessions/` with
+`evidence_origin = practice_replay` and never touch `captures.jsonl`. Design,
+scoring criteria, bank generation and a console check script:
+[docs/practice-replay.md](docs/practice-replay.md).
+
 ## Quality gates
 
 ```bash

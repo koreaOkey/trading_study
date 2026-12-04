@@ -264,6 +264,19 @@ export type ListUniverseQueriesMessageResponse = z.infer<
 
 const settingsSchema = z.object({ apiBaseUrl: z.string(), apiToken: z.string() })
 
+// Replay practice uses one generic relay restricted to /api/practice/* so the
+// content script cannot reach any other backend route through it.
+export const PRACTICE_PATH_PATTERN = /^\/api\/practice\/[A-Za-z0-9_\-/]{1,120}$/u
+
+export const practiceRequestMessageResponseSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), body: z.unknown() }),
+  z.object({ ok: z.literal(false), error: z.string(), status: z.number().int().optional() }),
+])
+
+export type PracticeRequestMessageResponse = z.infer<
+  typeof practiceRequestMessageResponseSchema
+>
+
 export const extensionMessageSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("check-health"), settings: settingsSchema }),
   z.object({
@@ -326,5 +339,12 @@ export const extensionMessageSchema = z.discriminatedUnion("kind", [
     kind: z.literal("list-universe-queries"),
     settings: settingsSchema,
     limit: z.number().int().min(1).max(200),
+  }),
+  z.object({
+    kind: z.literal("practice-request"),
+    settings: settingsSchema,
+    method: z.enum(["GET", "POST"]),
+    path: z.string().regex(PRACTICE_PATH_PATTERN).refine((path) => !path.includes(".."), "path_traversal"),
+    body: z.unknown().optional(),
   }),
 ])

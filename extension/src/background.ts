@@ -20,6 +20,7 @@ import type {
   HealthMessageResponse,
   ListChartQueriesMessageResponse,
   ListUniverseQueriesMessageResponse,
+  PracticeRequestMessageResponse,
   RecentReviewsMessageResponse,
   RegisterBarSeriesMessageResponse,
   ReviewCaptureMessageResponse,
@@ -391,6 +392,42 @@ const reviewCapture = async (
   return { ok: true, result: decisionReviewResultSchema.parse(rawResponse) }
 }
 
+const practiceRequest = async (
+  method: "GET" | "POST",
+  path: string,
+  body: unknown,
+  apiBaseUrl: string,
+  apiToken: string,
+): Promise<PracticeRequestMessageResponse> => {
+  requireLoopback(apiBaseUrl)
+  try {
+    const response = await ky(`${apiBaseUrl}${path}`, {
+      method,
+      headers: headersFor(apiToken),
+      ...(method === "POST" ? { json: body ?? {} } : {}),
+      retry: { limit: 0 },
+      timeout: 60_000,
+    })
+    return { ok: true, body: await response.json<unknown>() }
+  } catch (error) {
+    if (error instanceof HTTPError) {
+      let detail = `http_${error.response.status}`
+      try {
+        const parsed = z.object({ detail: z.unknown() }).safeParse(await error.response.json())
+        if (parsed.success) {
+          detail = typeof parsed.data.detail === "string"
+            ? parsed.data.detail
+            : JSON.stringify(parsed.data.detail).slice(0, 300)
+        }
+      } catch {
+        // keep the status code
+      }
+      return { ok: false, error: detail, status: error.response.status }
+    }
+    throw error
+  }
+}
+
 const assertNever = (value: never): never => {
   throw new Error(`Unhandled message kind: ${String(value)}`)
 }
@@ -497,6 +534,17 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
           sendResponse(
             await listUniverseQueries(
               parsed.data.limit,
+              settings.apiBaseUrl,
+              settings.apiToken,
+            ),
+          )
+          return
+        case "practice-request":
+          sendResponse(
+            await practiceRequest(
+              parsed.data.method,
+              parsed.data.path,
+              parsed.data.body,
               settings.apiBaseUrl,
               settings.apiToken,
             ),

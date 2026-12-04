@@ -14,6 +14,7 @@ import { fallbackCandidateMetadata } from "./metadata"
 import type { CandidateMetadata } from "./metadata"
 import { isOverlayMinimized, restoreMinimizedPreference } from "./minimize"
 import { applyCandidate, openSheet, renderOverlay, ROOT_ID } from "./overlayView"
+import { bindPracticeTab } from "./practiceTab"
 import { bindReviewHistory } from "./reviewHistory"
 import { restoreDraft } from "./storage"
 import { bindTradingViewBridge, requestFreshPageMetadata } from "./tradingViewBridge"
@@ -48,6 +49,7 @@ const mount = async (): Promise<void> => {
   csvRegistration = bindCsvRegistration(root, workflow)
   bindReviewHistory(root)
   const queryTab = bindChartQueryTab(root)
+  bindPracticeTab(root)
   queryTab.onReplayState(candidate.replayActive)
   document.documentElement.append(host)
   setState(root, initialState)

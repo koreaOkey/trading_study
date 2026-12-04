@@ -3,6 +3,7 @@ import { reclampOverlay } from "./drag"
 import { isOverlayMinimized, restoreOverlay } from "./minimize"
 import { currentExchangeIso } from "./metadata"
 import type { CandidateMetadata } from "./metadata"
+import { practicePanelMarkup } from "./practiceTab"
 import { requestPageMetadata } from "./tradingViewBridge"
 import actionsCss from "./actions.css"
 import overlayCss from "./styles.css"
@@ -44,6 +45,7 @@ const overlayMarkup = (): string => `
     <div class="fj-tabs" role="tablist">
       <button type="button" role="tab" data-tab="journal" aria-selected="true">판단 기록</button>
       <button type="button" role="tab" data-tab="query" aria-selected="false">자유 질의</button>
+      <button type="button" role="tab" data-tab="practice" aria-selected="false">매매 연습</button>
     </div>
     <div class="fj-sheet-scroll">
       <div class="fj-tab-panel" data-tab-panel="journal">
@@ -131,6 +133,7 @@ const overlayMarkup = (): string => `
           <div class="fj-history-list" data-query-list></div>
         </section>
       </div>
+      ${practicePanelMarkup()}
     </div>
     <div class="fj-actions">
       <button class="fj-submit" type="button" data-submit-review data-phase="idle">리뷰 제출</button>

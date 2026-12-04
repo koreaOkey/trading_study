@@ -456,7 +456,8 @@
   font-weight: 600;
   opacity: 1;
 }
-.fj-root[data-active-tab="query"] .fj-actions {
+.fj-root[data-active-tab="query"] .fj-actions,
+.fj-root[data-active-tab="practice"] .fj-actions {
   display: none;
 }
 .fj-query-guard {
@@ -520,4 +521,88 @@
   font-size: 10.5px;
   line-height: 1.45;
   white-space: pre;
+}
+
+/* ── replay trading practice tab ── */
+.fj-practice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fj-practice .fj-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fj-pr-line {
+  color: var(--fj-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.fj-pr-headline {
+  font-family: var(--fj-font-data, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.fj-pr-check {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  color: var(--fj-text);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.fj-pr-input {
+  min-width: 0;
+  padding: 6px 8px;
+  color: var(--fj-text);
+  background: var(--fj-surface-control);
+  border: 1px solid var(--fj-control-border);
+  border-radius: var(--fj-radius-control);
+  font-size: 12px;
+}
+.fj-pr-controls {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.fj-pr-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fj-pr-tag {
+  padding: 3px 7px;
+  color: var(--fj-text);
+  background: var(--fj-surface-subtle);
+  border: 1px solid var(--fj-control-border);
+  border-radius: 999px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.fj-pr-tag[data-selected="true"] {
+  background: var(--fj-accent-action-hover);
+  border-color: var(--fj-accent-border);
+}
+.fj-pr-long {
+  border-color: var(--fj-ready-border);
+  background: var(--fj-ready-soft);
+}
+.fj-pr-short {
+  border-color: var(--fj-danger-border);
+  background: var(--fj-danger-soft);
+}
+.fj-pr-result {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fj-pr-score-line {
+  font-family: var(--fj-font-data, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }

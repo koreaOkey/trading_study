@@ -36,3 +36,55 @@ export type PageBarsProgress = {
   readonly requestId: string
   readonly loadedBars: number
 }
+
+// ── Replay practice: commands executed against TradingViewApi in the MAIN world ──
+export const PAGE_REPLAY_REQUEST_EVENT = "fractal-replay-journal:request-replay"
+export const PAGE_REPLAY_EVENT = "fractal-replay-journal:replay"
+
+export type ReplayLine = {
+  readonly price: number
+  readonly color: string
+  readonly text: string
+}
+
+export type ReplayCommand =
+  | { readonly op: "state" }
+  | { readonly op: "setup"; readonly symbol: string; readonly resolution: string }
+  | { readonly op: "start"; readonly timeMs: number }
+  | { readonly op: "resolution"; readonly resolution: string }
+  | { readonly op: "step"; readonly count: number }
+  | { readonly op: "autoplay"; readonly delayMs: number | null }
+  | { readonly op: "fastForward"; readonly untilSec: number; readonly maxSteps: number }
+  | { readonly op: "readBars"; readonly fromSec: number; readonly toSec: number }
+  | { readonly op: "draw"; readonly lines: readonly ReplayLine[] }
+  | { readonly op: "erase"; readonly ids: readonly string[] }
+  | { readonly op: "stop" }
+
+export type ReplayRequest = {
+  readonly requestId: string
+  // Chart index for two-pane layouts; null = TradingViewApi.activeChart().
+  readonly chart: number | null
+  readonly command: ReplayCommand
+}
+
+export type ReplayBarRow = readonly [number, number, number, number, number, number | null]
+
+export type ReplayState = {
+  readonly symbol: string
+  readonly resolution: string
+  readonly replayAvailable: boolean | null
+  readonly replayStarted: boolean
+  readonly currentTimeSec: number | null
+  readonly lastBar: ReplayBarRow | null
+  readonly layoutName: string | null
+  readonly chartsCount: number
+}
+
+export type ReplayResponse = {
+  readonly requestId: string
+  readonly ok: boolean
+  readonly error: string | null
+  readonly state: ReplayState | null
+  readonly rows: readonly ReplayBarRow[]
+  readonly ids: readonly string[]
+}

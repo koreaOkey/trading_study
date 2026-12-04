@@ -6,6 +6,7 @@ import {
   PAGE_METADATA_REQUEST_EVENT,
 } from "./bridgeProtocol"
 import type { PageBarsPayload, PageBarsProgress, PageChartMetadata } from "./bridgeProtocol"
+import { bindReplayRequests } from "./pageReplay"
 
 type WatchedValue<T> = {
   readonly value: () => T
@@ -350,6 +351,7 @@ const requestBars = (event: Event): void => {
 
 document.addEventListener(PAGE_METADATA_REQUEST_EVENT, requestPublish)
 document.addEventListener(PAGE_BARS_REQUEST_EVENT, requestBars)
+bindReplayRequests()
 let pollInFlight = false
 const poll = (): void => {
   if (pollInFlight) {
