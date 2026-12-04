@@ -115,17 +115,30 @@ ATR(가격) = 문제의 `atr20_pct` × 그날 TradingView 첫 봉 시가 (Yahoo�
 | `replay_stopped` | 확장 | 매매 중 리플레이가 꺼짐(실시간 봉 노출) |
 | `action_bar_missing` | 서버(finish) | 행동 때 보낸 봉 시각이 올린 1분봉에 없음 |
 
-## 7. 미검증·주의
+## 7. 실기 확인 (2026-12-04, 맥북 Chrome · TradingView Premium)
 
-- 리플레이 조작 API는 맥북 실측(12/4, Premium) 외에는 검증 안 됨. 아래 콘솔 스크립트로 먼저 확인.
-- 레이아웃 이름: `TradingViewApi.layoutName()` → 없으면 DOM `[data-name="save-load-menu"]` 글자. 둘 다 미검증이라
+§9 콘솔 스크립트로 확인한 사실:
+
+- `getSeries().data().bars().valueAt(i)` = `[초 epoch, 시가, 고가, 저가, 종가, 거래량]` 배열.
+- `replayApi().currentDate()` = 초 단위.
+- `selectDate(2024-08-05T00:00Z)` 직후 마지막 봉 = 2024-08-02 06:30Z(국장 15:30 종가 봉), `doStep` 1회 = 2024-08-05 00:00Z(09:00 KST).
+- `createShape`는 문자열 id를 돌려주고 `removeEntity`로 지워진다.
+- `TradingViewApi.layoutName()`이 읽힌다. 연습 전용 레이아웃 '공부방 연습'(163AKOP4)을 만들어 둠.
+- 리플레이 중 `setResolution`을 60 → 1D → 1로 바꿔도 리플레이 시각이 유지된다.
+- 자동 재생 최고 속도 10x(100ms) = 400ms 폴링당 약 4봉 → `time_jump_forward` 기준(15분)에 오탐 없음.
+- 미시험: 2창 레이아웃에서 `selectDate`가 두 창을 같이 움직이는지.
+
+## 8. 미검증·주의
+
+- 확장 전체 흐름(탭에서 출제→잠금→매매→채점)은 아직 실기로 돌려 보지 않았다. §7은 콘솔 스크립트로 확인한 API 단위 사실이다.
+- 레이아웃 이름: `TradingViewApi.layoutName()`(실기 확인) → 없으면 DOM `[data-name="save-load-menu"]` 글자(미검증).
   매 판 시작 전에 "연습 전용 레이아웃" 체크를 요구하고, 이름을 읽었으면 다음부터 같은 이름일 때만 자동 체크한다.
 - 1분 리플레이 깊이: 2022-09-26까지만 확인. 그보다 이른 문제는 만들지 않는다.
 - Yahoo 일봉과 TradingView 봉은 수정주가 기준이 다를 수 있다. 선택은 ATR 배수(비율)로만 하므로 영향이 작지만,
   Yahoo에만 있는 이상치 때문에 실제 TradingView에서는 덜 움직인 날이 섞일 수 있다.
 - `doStep` 1회당 최대 1.5초 대기, 판 끝내기는 최대 600스텝(국장 하루 ≈ 390봉).
 
-## 8. 맥북 콘솔 확인 스크립트
+## 9. 맥북 콘솔 확인 스크립트
 
 연습 전용 레이아웃에서 TradingView 차트 페이지의 DevTools 콘솔(기본 top 컨텍스트)에 붙여 넣는다.
 
