@@ -266,7 +266,7 @@ const settingsSchema = z.object({ apiBaseUrl: z.string(), apiToken: z.string() }
 
 // Replay practice uses one generic relay restricted to /api/practice/* so the
 // content script cannot reach any other backend route through it.
-export const PRACTICE_PATH_PATTERN = /^\/api\/practice\/[A-Za-z0-9_\-/]{1,120}$/u
+export const PRACTICE_PATH_PATTERN = /^\/api\/practice\/[A-Za-z0-9_\-/]{1,120}(?:\?style=[a-z]{1,16})?$/u
 
 export const practiceRequestMessageResponseSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), body: z.unknown() }),

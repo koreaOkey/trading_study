@@ -1,7 +1,7 @@
-// Pure logic and schemas for the replay trading practice tab (unit-tested).
+// Pure logic and schemas for the replay trading practice tab v2 (unit-tested).
+// The server is the only fill engine; this module only validates input,
+// detects replay-time anomalies and formats what the server returns.
 import { z } from "zod"
-
-import type { ReplayBar } from "./replayControl"
 
 export const PRESET_TAGS = [
   "지지 반등",
@@ -17,112 +17,166 @@ export const PRESET_TAGS = [
   "감",
 ] as const
 
-const tradeSideSchema = z.enum(["long", "short"])
+export const FRACTIONS = [0.25, 0.5, 1] as const
+
+const sideSchema = z.enum(["long", "short", "watch"])
+const levelSchema = z.object({ price: z.number(), weight: z.number() })
+const windowSchema = z.object({ day: z.string(), open_utc: z.string(), close_utc: z.string() })
+
+const styleSchema = z.enum(["scalp", "swing"])
+
+export const presetSchema = z.object({
+  style: styleSchema,
+  label: z.string(),
+  enabled: z.boolean(),
+  decision_resolutions: z.array(z.string()),
+  context_resolutions: z.array(z.string()),
+  scoring_resolution: z.string(),
+  horizons: z.array(z.number()),
+  default_horizon: z.number(),
+  note: z.string(),
+})
+export const presetsSchema = z.array(presetSchema)
+export type Preset = z.infer<typeof presetSchema>
 
 const problemSchema = z.object({
   problem_id: z.string(),
   market: z.enum(["kr", "us"]),
   kind: z.enum(["stock", "etf"]),
+  style: styleSchema,
   tv_symbol: z.string(),
   name: z.string(),
   day: z.string(),
-  session_open_utc: z.string(),
-  session_close_utc: z.string(),
+  windows: z.array(windowSchema).min(1),
   replay_start_ms: z.number(),
 })
 
-const actionSchema = z.object({
-  seq: z.number().int(),
-  kind: z.enum(["enter", "exit"]),
-  side: tradeSideSchema.nullable(),
+const planSchema = z.object({
+  trend: z.enum(["up", "down", "range"]),
+  today: z.enum(["up", "down", "range"]),
+  alignment: z.enum(["aligned", "counter", "na"]),
+  side: sideSchema,
+  entries: z.array(levelSchema),
   stop: z.number().nullable(),
-  target: z.number().nullable(),
+  targets: z.array(levelSchema),
+  style: styleSchema,
+  horizon_days: z.number(),
+  decision_resolution: z.string(),
+  context_resolution: z.string(),
   tags: z.array(z.string()),
-  bar_time_s: z.number(),
-  client_price: z.number(),
-  exit_reason: z.enum(["manual", "stop", "target", "session_end"]).nullable(),
+  scenario: z.string(),
 })
 
-const openPositionSchema = z.object({
-  side: tradeSideSchema,
-  entry_bar_time_s: z.number(),
-  client_price: z.number(),
-  stop: z.number(),
-  target: z.number().nullable(),
+const fillSchema = z.object({
+  time_s: z.number(),
+  price: z.number(),
+  units: z.number(),
+  source: z.enum(["plan_entry", "target", "stop", "manual", "hold_end"]),
+  order_id: z.string().nullable(),
+  gap: z.boolean(),
+})
+
+const pendingSchema = z.object({
+  order_id: z.string(),
+  kind: z.enum(["entry", "target"]),
+  price: z.number(),
+  units: z.number(),
+  weight: z.number(),
+})
+
+const liveSchema = z.object({
+  bar_count: z.number(),
+  last_bar_time_s: z.number().nullable(),
+  last_close: z.number().nullable(),
+  position_units: z.number(),
+  average_price: z.number().nullable(),
+  stop: z.number().nullable(),
+  pending: z.array(pendingSchema),
+  fills: z.array(fillSchema),
+  stop_moves: z.array(z.object({ time_s: z.number(), old: z.number().nullable(), new: z.number(), change: z.string() })),
+  r_unit: z.number().nullable(),
+  realized_r: z.number().nullable(),
+  unrealized_r: z.number().nullable(),
+  hold_end_s: z.number(),
+  hold_ended: z.boolean(),
 })
 
 const directionSchema = z.object({
-  predicted: z.enum(["up", "down", "range", "none"]),
+  predicted: z.enum(["up", "down", "range"]),
   actual_move_atr: z.number().nullable(),
   correct: z.boolean().nullable(),
 })
 
-const tradeScoreSchema = z.object({
-  index: z.number().int(),
-  side: tradeSideSchema,
-  tags: z.array(z.string()),
-  entry_time_s: z.number(),
-  entry_price: z.number(),
-  stop: z.number(),
-  target: z.number().nullable(),
-  exit_time_s: z.number(),
-  exit_price: z.number(),
-  exit_reason: z.enum(["manual", "stop", "target", "session_end"]),
-  r_multiple: z.number(),
-  holding_bars: z.number().int(),
-  mfe_r: z.number(),
-  mae_r: z.number(),
-  entry_location: z.number().nullable(),
-  exit_efficiency: z.number().nullable(),
-  post_exit_continued_r: z.number().nullable(),
-  post_exit_reversed_r: z.number().nullable(),
-  post_exit_label: z.enum(["continued", "reversed", "flat"]).nullable(),
-  aligned_with_bias: z.boolean().nullable(),
-  luck_percentile: z.number().nullable(),
+const scoreSchema = z.object({
+  scored_resolution: z.string(),
+  bar_count: z.number(),
+  sessions_covered: z.number(),
+  big_picture: z.object({
+    trend: z.string(),
+    today: z.string(),
+    alignment: z.enum(["aligned", "counter", "na"]),
+    atr_price: z.number(),
+    d0: directionSchema,
+    followups: z.array(directionSchema),
+    conclusion_days: z.number(),
+    conclusion_held: z.boolean().nullable(),
+  }),
+  plan_side: sideSchema,
+  execution: z.object({
+    actual_r: z.number().nullable(),
+    plan_r: z.number().nullable(),
+    diff_r: z.number().nullable(),
+    off_plan_fills: z.number(),
+    stop_widened: z.number(),
+    stop_tightened: z.number(),
+    cancels: z.number(),
+    hold_sessions: z.number(),
+    overnight: z.boolean(),
+    adherent: z.boolean(),
+    traded: z.boolean(),
+  }),
+  split: z
+    .object({
+      entry_fills: z.number(),
+      average_entry: z.number(),
+      first_entry: z.number(),
+      last_entry: z.number(),
+      location: z.number().nullable(),
+      improvement_vs_first_r: z.number().nullable(),
+      improvement_vs_last_r: z.number().nullable(),
+    })
+    .nullable(),
+  entry_levels: z.array(
+    z.object({
+      price: z.number(),
+      role: z.enum(["support", "resistance"]),
+      outcome: z.enum(["untouched", "held", "broken", "touched_unresolved"]),
+    }),
+  ),
+  luck: z
+    .object({
+      samples: z.number(),
+      plan_percentile: z.number().nullable(),
+      actual_percentile: z.number().nullable(),
+      random_mean_r: z.number().nullable(),
+    })
+    .nullable(),
+  live: liveSchema,
+  day_type: z.string(),
   warnings: z.array(z.string()),
 })
 
-const scoreSchema = z.object({
-  bar_count: z.number().int(),
-  day_open: z.number(),
-  day_close: z.number(),
-  total_r: z.number(),
-  day_type: z.string(),
-  big_picture: z
-    .object({
-      bias: z.enum(["up", "down", "range", "none"]),
-      atr_price: z.number(),
-      day: directionSchema,
-      next_day: directionSchema,
-      levels: z.array(
-        z.object({
-          price: z.number(),
-          role: z.enum(["support", "resistance"]),
-          outcome: z.enum(["untouched", "held", "broken", "touched_unresolved"]),
-        }),
-      ),
-      level_hit_rate: z.number().nullable(),
-    })
-    .nullable(),
-  trades: z.array(tradeScoreSchema),
-  invalid_trades: z.array(z.object({ action_seq: z.number(), reason: z.string() })),
-})
-
 export const sessionViewSchema = z.object({
+  schema_version: z.string(),
   session_id: z.string(),
   evidence_origin: z.string(),
   phase: z.enum(["issued", "trading", "finished"]),
+  style: styleSchema,
+  preset: presetSchema,
   problem: problemSchema,
-  big_picture: z
-    .object({
-      trend: z.string(),
-      expectation: z.string(),
-      key_levels: z.array(z.object({ price: z.number() })),
-      scenario: z.string(),
-    })
-    .nullable(),
-  actions: z.array(actionSchema),
-  open_position: openPositionSchema.nullable(),
+  plan: planSchema.nullable(),
+  intents: z.array(z.object({ seq: z.number(), kind: z.string(), bar_time_s: z.number() })),
+  live: liveSchema.nullable(),
   integrity: z.array(z.object({ code: z.string(), source: z.string(), detail: z.string() })),
   skipped: z.boolean(),
   score: scoreSchema.nullable(),
@@ -137,14 +191,47 @@ export const bankSummarySchema = z.object({
 })
 
 export type SessionView = z.infer<typeof sessionViewSchema>
-export type OpenPosition = z.infer<typeof openPositionSchema>
-export type SessionScore = z.infer<typeof scoreSchema>
-export type TradeScoreView = z.infer<typeof tradeScoreSchema>
+export type LiveView = z.infer<typeof liveSchema>
+export type PlanView = z.infer<typeof planSchema>
 
-export const sessionBounds = (session: SessionView): { openSec: number; closeSec: number } => ({
-  openSec: Math.floor(Date.parse(session.problem.session_open_utc) / 1000),
-  closeSec: Math.floor(Date.parse(session.problem.session_close_utc) / 1000),
-})
+// ── session windows ─────────────────────────────────────────────────────
+export const windowBounds = (session: SessionView): { open: number; close: number }[] =>
+  session.problem.windows.map((window) => ({
+    open: Math.floor(Date.parse(window.open_utc) / 1000),
+    close: Math.floor(Date.parse(window.close_utc) / 1000),
+  }))
+
+// Close of the last session the plan may hold: D(horizon_days - 1).
+export const holdEndSec = (session: SessionView): number => {
+  const bounds = windowBounds(session)
+  const horizon = session.plan?.horizon_days ?? bounds.length
+  return bounds[Math.max(1, Math.min(horizon, bounds.length)) - 1]?.close ?? 0
+}
+
+export const resolutionLabel = (resolution: string): string => {
+  const value = resolution.toUpperCase()
+  if (value === "D" || value === "1D") return "일봉"
+  if (value === "W" || value === "1W") return "주봉"
+  const minutes = Number(value)
+  if (!Number.isFinite(minutes)) return resolution
+  return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}시간` : `${minutes}분`
+}
+
+export const sameResolution = (a: string, b: string): boolean => {
+  const norm = (v: string): string => (v.trim().toUpperCase() === "1D" ? "D" : v.trim().toUpperCase())
+  return norm(a) === norm(b)
+}
+
+export const sessionIndexAt = (session: SessionView, timeSec: number): number | null => {
+  const index = windowBounds(session).findIndex((w) => w.open <= timeSec && timeSec <= w.close)
+  return index < 0 ? null : index
+}
+
+export const nextOpenAfter = (session: SessionView, timeSec: number): number | null =>
+  windowBounds(session).find((w) => w.open > timeSec)?.open ?? null
+
+export const currentCloseFor = (session: SessionView, timeSec: number): number | null =>
+  windowBounds(session).find((w) => w.open <= timeSec && timeSec <= w.close)?.close ?? null
 
 // ── integrity ───────────────────────────────────────────────────────────
 export type IntegrityCode =
@@ -154,14 +241,34 @@ export type IntegrityCode =
   | "symbol_changed"
   | "replay_stopped"
 
-// doStep / autoplay reveal one bar at a time; a poll may see several bars at
-// fast autoplay, but never this many 1-minute bars at once.
-export const MAX_STEP_JUMP_SEC = 15 * 60
+// doStep / autoplay reveal one bar at a time; at the fastest autoplay (10x,
+// 100 ms, measured 12/4) a 400 ms poll sees ~4 bars. 15 bars of the chart's
+// resolution is far above that.
+export const MAX_STEP_BARS = 15
 export const LOCK_GRACE_SEC = 60
+
+export const resolutionSeconds = (resolution: string): number => {
+  const value = resolution.trim().toUpperCase()
+  if (/^\d+$/u.test(value)) return Number(value) * 60
+  const match = value.match(/^(\d*)([SDWM])$/u)
+  if (match === null) return 60
+  const amount = match[1] ? Number(match[1]) : 1
+  switch (match[2]) {
+    case "S":
+      return amount
+    case "D":
+      return amount * 86_400
+    case "W":
+      return amount * 7 * 86_400
+    default:
+      return amount * 31 * 86_400
+  }
+}
 
 export type TimeCheckContext = {
   readonly phase: "issued" | "trading"
-  readonly openSec: number
+  readonly opens: readonly number[]
+  readonly resolution: string
   readonly suspended: boolean
 }
 
@@ -171,13 +278,17 @@ export const evaluateTimeChange = (
   context: TimeCheckContext,
 ): IntegrityCode | null => {
   if (context.suspended || next === null) return null
+  const d0Open = context.opens[0] ?? 0
   if (context.phase === "issued") {
-    return next > context.openSec + LOCK_GRACE_SEC ? "advanced_before_lock" : null
+    return next > d0Open + LOCK_GRACE_SEC ? "advanced_before_lock" : null
   }
   if (previous === null || next === previous) return null
   if (next < previous) return "time_went_backwards"
-  if (previous < context.openSec && next <= context.openSec + MAX_STEP_JUMP_SEC) return null
-  return next - previous > MAX_STEP_JUMP_SEC ? "time_jump_forward" : null
+  const allowance = MAX_STEP_BARS * Math.max(60, resolutionSeconds(context.resolution))
+  if (next - previous <= allowance) return null
+  // stepping over the overnight gap into the next session's first bars
+  if (context.opens.some((open) => previous < open && open <= next && next <= open + allowance)) return null
+  return "time_jump_forward"
 }
 
 export const symbolMatches = (chartSymbol: string, problemSymbol: string): boolean => {
@@ -187,79 +298,103 @@ export const symbolMatches = (chartSymbol: string, problemSymbol: string): boole
 
 export const isOneMinute = (resolution: string): boolean => resolution.trim() === "1"
 
-// ── live stop / target (same rule as the server: stop first) ─────────────
-export type ExitHit = { readonly reason: "stop" | "target"; readonly bar: ReplayBar }
-
-export const findExitHit = (
-  position: OpenPosition,
-  bars: readonly ReplayBar[],
-): ExitHit | null => {
-  for (const bar of bars) {
-    if (bar[0] <= position.entry_bar_time_s) continue
-    const [, , high, low] = bar
-    if (position.side === "long") {
-      if (low <= position.stop) return { reason: "stop", bar }
-      if (position.target !== null && high >= position.target) return { reason: "target", bar }
-    } else {
-      if (high >= position.stop) return { reason: "stop", bar }
-      if (position.target !== null && low <= position.target) return { reason: "target", bar }
-    }
-  }
-  return null
+export const alignmentOf = (trend: string, today: string): "aligned" | "counter" | "na" => {
+  if (trend === "range" || today === "range" || !trend || !today) return "na"
+  return trend === today ? "aligned" : "counter"
 }
 
-export const unrealizedR = (position: OpenPosition, close: number): number | null => {
-  const risk = Math.abs(position.client_price - position.stop)
-  if (risk <= 0) return null
-  const sign = position.side === "long" ? 1 : -1
-  return ((close - position.client_price) * sign) / risk
-}
-
-export type EntryCheck = { ok: true } | { ok: false; error: string }
-
-export const validateEntry = (
-  side: "long" | "short",
-  close: number,
-  stop: number | null,
-  target: number | null,
-): EntryCheck => {
-  if (stop === null || !Number.isFinite(stop) || stop <= 0) return { ok: false, error: "손절가를 입력하세요" }
-  const sign = side === "long" ? 1 : -1
-  if ((close - stop) * sign <= 0) {
-    return { ok: false, error: side === "long" ? "롱 손절가는 현재가보다 낮아야 합니다" : "숏 손절가는 현재가보다 높아야 합니다" }
-  }
-  if (target !== null && (target - close) * sign <= 0) {
-    return { ok: false, error: side === "long" ? "롱 목표가는 현재가보다 높아야 합니다" : "숏 목표가는 현재가보다 낮아야 합니다" }
-  }
-  return { ok: true }
-}
-
+// ── plan input ──────────────────────────────────────────────────────────
 export const parsePrice = (raw: string): number | null => {
   const value = Number(raw.replaceAll(",", "").trim())
   return raw.trim().length > 0 && Number.isFinite(value) && value > 0 ? value : null
+}
+
+export type LevelInput = { readonly price: string; readonly weight: string }
+export type PlanInput = {
+  readonly side: "long" | "short" | "watch" | ""
+  readonly entries: readonly LevelInput[]
+  readonly stop: string
+  readonly targets: readonly LevelInput[]
+}
+export type ParsedPlan =
+  | {
+      ok: true
+      entries: { price: number; weight: number }[]
+      stop: number | null
+      targets: { price: number; weight: number }[]
+    }
+  | { ok: false; error: string }
+
+const parseLevels = (rows: readonly LevelInput[]): { price: number; weight: number }[] | string => {
+  const levels: { price: number; weight: number }[] = []
+  for (const row of rows) {
+    const price = parsePrice(row.price)
+    if (price === null) {
+      if (row.price.trim().length > 0) return "가격 형식을 확인하세요"
+      continue
+    }
+    const weight = row.weight.trim() === "" ? Number.NaN : Number(row.weight)
+    if (!Number.isFinite(weight) || weight <= 0 || weight > 100) return "비중은 1~100%로 적으세요"
+    levels.push({ price, weight })
+  }
+  return levels
+}
+
+export const parsePlan = (input: PlanInput): ParsedPlan => {
+  if (input.side === "") return { ok: false, error: "방향(롱/숏/관망)을 고르세요" }
+  if (input.side === "watch") return { ok: true, entries: [], stop: null, targets: [] }
+  const entries = parseLevels(input.entries)
+  if (typeof entries === "string") return { ok: false, error: entries }
+  if (entries.length === 0) return { ok: false, error: "진입가를 1개 이상 적으세요" }
+  const weightSum = entries.reduce((sum, level) => sum + level.weight, 0)
+  if (Math.abs(weightSum - 100) > 0.5) return { ok: false, error: `진입 비중 합이 100%가 아닙니다 (${weightSum}%)` }
+  const stop = parsePrice(input.stop)
+  if (stop === null) return { ok: false, error: "손절가를 적으세요" }
+  const sign = input.side === "long" ? 1 : -1
+  if (entries.some((level) => (level.price - stop) * sign <= 0)) {
+    return { ok: false, error: input.side === "long" ? "롱 손절가는 모든 진입가보다 낮아야 합니다" : "숏 손절가는 모든 진입가보다 높아야 합니다" }
+  }
+  const targets = parseLevels(input.targets)
+  if (typeof targets === "string") return { ok: false, error: targets }
+  if (targets.reduce((sum, level) => sum + level.weight, 0) > 100.5) return { ok: false, error: "목표 비중 합이 100%를 넘습니다" }
+  const worst = sign > 0 ? Math.max(...entries.map((l) => l.price)) : Math.min(...entries.map((l) => l.price))
+  if (targets.some((level) => (level.price - worst) * sign <= 0)) {
+    return { ok: false, error: input.side === "long" ? "롱 목표가는 진입가보다 높아야 합니다" : "숏 목표가는 진입가보다 낮아야 합니다" }
+  }
+  return { ok: true, entries, stop, targets }
 }
 
 // ── formatting ──────────────────────────────────────────────────────────
 export const exchangeTime = (sec: number, market: "kr" | "us"): string =>
   new Intl.DateTimeFormat("ko-KR", {
     timeZone: market === "kr" ? "Asia/Seoul" : "America/New_York",
+    month: "2-digit",
+    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   }).format(new Date(sec * 1000))
 
-export const formatR = (value: number | null): string =>
-  value === null ? "-" : `${value >= 0 ? "+" : ""}${value.toFixed(2)}R`
+export const formatR = (value: number | null | undefined): string =>
+  value === null || value === undefined ? "-" : `${value >= 0 ? "+" : ""}${value.toFixed(2)}R`
 
-const EXIT_LABEL = { manual: "청산", stop: "손절", target: "목표", session_end: "장 마감" } as const
-const POST_LABEL = { continued: "더 감", reversed: "되돌림", flat: "횡보" } as const
+const pct = (units: number): string => `${Math.round(Math.abs(units) * 100)}%`
+
+export const ALIGNMENT_LABEL = { aligned: "순방향", counter: "역방향", na: "해당 없음" } as const
+const SOURCE_LABEL = {
+  plan_entry: "지정가",
+  target: "목표",
+  stop: "손절",
+  manual: "수동",
+  hold_end: "보유 끝",
+} as const
 const OUTCOME_LABEL = {
   untouched: "안 닿음",
   held: "반응함",
   broken: "뚫림",
   touched_unresolved: "닿고 미결",
 } as const
-const BIAS_LABEL = { up: "상승", down: "하락", range: "박스", none: "방향 없음" } as const
+const TODAY_LABEL = { up: "오름", down: "내림", range: "박스" } as const
 export const DAY_TYPE_LABEL: Record<string, string> = {
   trend_up: "상승 추세형",
   trend_down: "하락 추세형",
@@ -270,72 +405,130 @@ export const DAY_TYPE_LABEL: Record<string, string> = {
 
 const mark = (value: boolean | null): string => (value === null ? "-" : value ? "✓" : "✗")
 
-export const describeTrade = (trade: TradeScoreView, market: "kr" | "us"): string[] => {
-  const side = trade.side === "long" ? "롱" : "숏"
-  const lines = [
-    `#${trade.index + 1} ${side} ${exchangeTime(trade.entry_time_s, market)} ${trade.entry_price} → ` +
-      `${exchangeTime(trade.exit_time_s, market)} ${trade.exit_price} (${EXIT_LABEL[trade.exit_reason]}) ` +
-      `${formatR(trade.r_multiple)}`,
-    `보유 ${trade.holding_bars}봉 · MFE ${formatR(trade.mfe_r)} · MAE ${formatR(trade.mae_r)} · ` +
-      `진입 위치 ${trade.entry_location === null ? "-" : trade.entry_location.toFixed(2)} (0=최적)`,
-    `청산 효율 ${trade.exit_efficiency === null ? "-" : `${Math.round(trade.exit_efficiency * 100)}%`} · ` +
-      `청산 뒤 30봉 ${trade.post_exit_label === null ? "-" : POST_LABEL[trade.post_exit_label]}` +
-      (trade.post_exit_continued_r === null
-        ? ""
-        : ` (더 ${trade.post_exit_continued_r.toFixed(2)}R / 되돌림 ${trade.post_exit_reversed_r?.toFixed(2) ?? "-"}R)`),
-    `큰 그림과 ${trade.aligned_with_bias === null ? "무관" : trade.aligned_with_bias ? "같은 쪽" : "반대쪽"} · ` +
-      `무작위 진입 대비 백분위 ${trade.luck_percentile === null ? "-" : trade.luck_percentile.toFixed(0)}` +
-      (trade.tags.length > 0 ? ` · ${trade.tags.join(", ")}` : ""),
-  ]
-  if (trade.warnings.length > 0) lines.push(`경고: ${trade.warnings.join(", ")}`)
-  return lines
+export const describePosition = (live: LiveView): string => {
+  const pos = live.position_units
+  const head =
+    pos === 0
+      ? "포지션 없음"
+      : `${pos > 0 ? "롱" : "숏"} ${pct(pos)} · 평단 ${live.average_price ?? "-"}`
+  return (
+    `${head} · 손절 ${live.stop ?? "-"} · 실현 ${formatR(live.realized_r)}` +
+    (pos === 0 ? "" : ` · 평가 ${formatR(live.unrealized_r)}`)
+  )
 }
+
+export const describeFill = (fill: z.infer<typeof fillSchema>, market: "kr" | "us"): string =>
+  `${exchangeTime(fill.time_s, market)} ${fill.units > 0 ? "매수" : "매도"} ${pct(fill.units)} @ ${fill.price}` +
+  ` (${SOURCE_LABEL[fill.source]}${fill.order_id ? ` ${fill.order_id}` : ""}${fill.gap ? ", 갭" : ""})`
 
 export const describeScore = (session: SessionView): string[] => {
   const score = session.score
   if (score === null) return []
+  const market = session.problem.market
+  const big = score.big_picture
+  const ex = score.execution
   const lines: string[] = [
-    `${session.problem.tv_symbol} ${session.problem.day} · ${DAY_TYPE_LABEL[score.day_type] ?? score.day_type} · ` +
-      `합계 ${formatR(score.total_r)} · 매매 ${score.trades.length}회`,
+    `${session.problem.tv_symbol} ${session.problem.day} · ${DAY_TYPE_LABEL[score.day_type] ?? score.day_type}` +
+      ` · ${resolutionLabel(score.scored_resolution)} ${score.bar_count}개 (${score.sessions_covered}장)` +
+      (session.plan
+        ? ` · 판단 ${resolutionLabel(session.plan.decision_resolution)} · 평가 ${session.plan.horizon_days}일`
+        : ""),
   ]
   if (session.skipped) lines.push("⚠ 건너뜀 — 리플레이 시각 이상으로 누적 통계에서 제외")
-  const big = score.big_picture
-  if (big !== null) {
+  lines.push(
+    `큰 그림 · 오늘 ${TODAY_LABEL[big.d0.predicted]} (${ALIGNMENT_LABEL[big.alignment]}) · ` +
+      `D0 ${mark(big.d0.correct)} ${big.d0.actual_move_atr?.toFixed(2) ?? "-"}ATR` +
+      big.followups.map((call, i) => ` · D${i + 1} ${mark(call.correct)}`).join("") +
+      ` · ${big.conclusion_days}일 결론 ${mark(big.conclusion_held)}`,
+  )
+  if (score.plan_side === "watch") {
+    lines.push(ex.traded ? `관망 계획 · 실제 ${formatR(ex.actual_r)} (계획 밖 체결 ${ex.off_plan_fills})` : "관망 — 매매 없음")
+  } else {
     lines.push(
-      `큰 그림 ${BIAS_LABEL[big.bias]} · 당일 ${mark(big.day.correct)} (${big.day.actual_move_atr?.toFixed(2) ?? "-"} ATR) · ` +
-        `다음날 ${mark(big.next_day.correct)} (${big.next_day.actual_move_atr?.toFixed(2) ?? "-"} ATR)`,
+      `계획대로 ${formatR(ex.plan_r)} · 실제 ${formatR(ex.actual_r)} · 차이 ${formatR(ex.diff_r)}` +
+        ` · ${ex.adherent ? "계획 준수" : "계획 이탈"}`,
     )
     lines.push(
-      `핵심 가격 ` +
-        big.levels.map((level) => `${level.price} ${OUTCOME_LABEL[level.outcome]}`).join(" · ") +
+      `계획 밖 체결 ${ex.off_plan_fills} · 취소 ${ex.cancels} · 손절 넓힘 ${ex.stop_widened}/좁힘 ${ex.stop_tightened}` +
+        ` · 보유 ${ex.hold_sessions}장${ex.overnight ? " (오버나잇)" : ""}`,
+    )
+  }
+  if (score.split !== null) {
+    const s = score.split
+    lines.push(
+      `분할 ${s.entry_fills}번 · 평단 ${s.average_entry} · 위치 ${s.location === null ? "-" : s.location.toFixed(2)} (0=최적)` +
+        ` · 1차가 대비 ${formatR(s.improvement_vs_first_r)} · 마지막가 대비 ${formatR(s.improvement_vs_last_r)}`,
+    )
+  }
+  if (score.entry_levels.length > 0) {
+    lines.push(
+      `진입가 반응 ` +
+        score.entry_levels.map((l) => `${l.price} ${OUTCOME_LABEL[l.outcome]}`).join(" · ") +
         ` (ATR ${big.atr_price.toFixed(2)})`,
     )
   }
-  for (const trade of score.trades) lines.push(...describeTrade(trade, session.problem.market))
-  for (const invalid of score.invalid_trades) lines.push(`무효 매매 seq ${invalid.action_seq}: ${invalid.reason}`)
+  if (score.luck !== null) {
+    lines.push(
+      `무작위 1,000회 대비 백분위 · 계획 ${score.luck.plan_percentile?.toFixed(0) ?? "-"} · ` +
+        `실제 ${score.luck.actual_percentile?.toFixed(0) ?? "-"} (무작위 평균 ${formatR(score.luck.random_mean_r)})`,
+    )
+  }
+  for (const fill of score.live.fills) lines.push(`· ${describeFill(fill, market)}`)
+  if (score.warnings.length > 0) lines.push(`경고: ${score.warnings.join(", ")}`)
   return lines
 }
 
-export const practiceErrorLabel = (code: string): string => {
+const KNOWN_CODES = [
+  "stop_on_wrong_side",
+  "target_on_wrong_side",
+  "entries_and_stop_required",
+  "entry_weights_must_sum_100",
+  "target_weights_over_100",
+  "watch_plan_has_orders",
+] as const
+
+export const practiceErrorLabel = (raw: string): string => {
+  const code = KNOWN_CODES.find((known) => raw.includes(known)) ?? raw
   switch (code) {
     case "problem_bank_missing":
       return "문제 모음이 없습니다 — spark에서 scripts/build_practice_bank.py 를 먼저 돌리세요"
     case "no_problem_available":
       return "남은 문제가 없습니다"
+    case "legacy_session_v1":
+      return "예전(v1) 판이라 이어갈 수 없습니다 — 새 문제를 받으세요"
     case "stop_on_wrong_side":
       return "손절가 방향이 맞지 않습니다"
     case "target_on_wrong_side":
       return "목표가 방향이 맞지 않습니다"
-    case "position_already_open":
-      return "이미 포지션이 있습니다 — 청산 후 다시 진입하세요"
-    case "no_open_position":
-      return "청산할 포지션이 없습니다"
+    case "entries_and_stop_required":
+      return "진입가와 손절가가 필요합니다"
+    case "entry_weights_must_sum_100":
+      return "진입 비중 합이 100%여야 합니다"
+    case "target_weights_over_100":
+      return "목표 비중 합이 100%를 넘습니다"
+    case "watch_plan_has_orders":
+      return "관망 계획에는 주문을 넣지 않습니다"
+    case "stop_required":
+      return "먼저 손절가를 정하세요 (손절 이동)"
+    case "order_not_pending":
+      return "이미 체결됐거나 없는 주문입니다"
+    case "after_hold_end":
+      return "최대 보유 시간이 끝났습니다"
     case "bar_outside_session":
-      return "현재 봉이 그날 정규장 밖입니다"
+      return "현재 봉이 정규장 밖입니다"
     case "not_trading":
-      return "큰 그림을 먼저 잠그세요"
+    case "plan_not_locked":
+      return "계획을 먼저 잠그세요"
+    case "style_not_available":
+      return "아직 준비 중인 매매 종류입니다"
+    case "horizon_not_offered":
+      return "고를 수 없는 평가 기간입니다"
+    case "resolution_not_offered":
+      return "고를 수 없는 봉입니다"
+    case "resolution_mismatch":
+      return "차트를 판단 봉으로 바꾼 뒤 다시 누르세요"
     case "insufficient_bars":
-      return "그날 1분봉을 충분히 읽지 못했습니다 — 1분봉으로 바꾼 뒤 다시 시도하세요"
+      return "D0 1분봉을 충분히 읽지 못했습니다 — 1분봉으로 바꾼 뒤 다시 시도하세요"
     case "replay_bridge_timeout":
       return "TradingView 응답이 없습니다 — 페이지를 새로고침해 보세요"
     case "tradingview_api_unavailable":

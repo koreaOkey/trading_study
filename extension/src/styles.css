@@ -606,3 +606,14 @@
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+.fj-pr-orders {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fj-pr-order {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}

@@ -39,7 +39,8 @@ export type ReplayResult = z.infer<typeof replayResponseSchema>
 const timeoutFor = (command: ReplayCommand): number => {
   switch (command.op) {
     case "fastForward":
-      return 180_000
+      // up to ~1,200 one-minute steps for a 3-day scalp horizon
+      return 600_000
     case "setup":
     case "start":
     case "resolution":
