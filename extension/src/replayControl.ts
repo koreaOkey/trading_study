@@ -29,7 +29,17 @@ const replayResponseSchema = z.object({
   error: z.string().max(400).nullable(),
   state: replayStateSchema.nullable(),
   rows: z.array(barRowSchema).max(5_000),
-  ids: z.array(z.string().max(64)).max(16),
+  ids: z.array(z.string().max(64)).max(400),
+  verdict: z
+    .object({
+      drawn: z.number().int(),
+      skipped: z.number().int(),
+      failed: z.number().int(),
+      firstError: z.string().max(200).nullable(),
+      removed: z.number().int(),
+      remaining: z.number().int().nullable(),
+    })
+    .optional(),
 })
 
 export type ReplayStateView = z.infer<typeof replayStateSchema>
@@ -47,6 +57,9 @@ const timeoutFor = (command: ReplayCommand): number => {
       return 40_000
     case "step":
       return 5_000 + command.count * 2_000
+    case "verdictDraw":
+    case "verdictClear":
+      return 30_000
     default:
       return 8_000
   }

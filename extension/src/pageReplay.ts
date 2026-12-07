@@ -6,6 +6,8 @@
 // feature-checked so a TradingView change surfaces as an error string instead
 // of an exception in the page.
 import { PAGE_REPLAY_EVENT, PAGE_REPLAY_REQUEST_EVENT } from "./bridgeProtocol"
+import { clearVerdictShapes, drawVerdictPlan } from "./pageVerdict"
+import type { VerdictChart } from "./pageVerdict"
 import type {
   ReplayBarRow,
   ReplayCommand,
@@ -195,7 +197,11 @@ const stepOnce = async (api: Api, chart: Chart): Promise<boolean> => {
   }, 1_500)
 }
 
-type CommandResult = { rows?: ReplayBarRow[]; ids?: string[] }
+type CommandResult = {
+  rows?: ReplayBarRow[]
+  ids?: string[]
+  verdict?: NonNullable<ReplayResponse["verdict"]>
+}
 
 const runCommand = async (
   api: Api,
@@ -313,6 +319,18 @@ const runCommand = async (
       await replay.stopReplay?.()
       return {}
     }
+    case "verdictClear": {
+      const cleared = await clearVerdictShapes(chart as unknown as VerdictChart)
+      return { verdict: { drawn: 0, skipped: 0, failed: 0, firstError: null, ...cleared } }
+    }
+    case "verdictDraw": {
+      // Always start from a clean slate: a redraw never stacks on old shapes.
+      const cleared = await clearVerdictShapes(chart as unknown as VerdictChart)
+      if (!sameSymbol(chart.symbol(), command.symbol)) throw new Error("symbol_changed")
+      await waitFor(() => (lastRow(chart) ?? null) !== null, 10_000)
+      const drawn = await drawVerdictPlan(chart as unknown as VerdictChart, command.plan)
+      return { ids: drawn.ids, verdict: { ...drawn, ...cleared } }
+    }
   }
 }
 
@@ -332,6 +350,7 @@ export const handleReplayRequest = async (request: ReplayRequest): Promise<void>
       state: await readState(api, chart),
       rows: result.rows ?? [],
       ids: result.ids ?? [],
+      ...(result.verdict === undefined ? {} : { verdict: result.verdict }),
     }
   } catch (error) {
     let state: ReplayState | null = null

@@ -1,3 +1,5 @@
+import type { VerdictPlan } from "./verdictPlan"
+
 export const PAGE_METADATA_EVENT = "fractal-replay-journal:page-metadata"
 export const PAGE_METADATA_REQUEST_EVENT = "fractal-replay-journal:request-page-metadata"
 
@@ -59,6 +61,8 @@ export type ReplayCommand =
   | { readonly op: "draw"; readonly lines: readonly ReplayLine[] }
   | { readonly op: "erase"; readonly ids: readonly string[] }
   | { readonly op: "stop" }
+  | { readonly op: "verdictDraw"; readonly symbol: string; readonly plan: VerdictPlan }
+  | { readonly op: "verdictClear" }
 
 export type ReplayRequest = {
   readonly requestId: string
@@ -87,4 +91,13 @@ export type ReplayResponse = {
   readonly state: ReplayState | null
   readonly rows: readonly ReplayBarRow[]
   readonly ids: readonly string[]
+  // verdictDraw / verdictClear only
+  readonly verdict?: {
+    readonly drawn: number
+    readonly skipped: number
+    readonly failed: number
+    readonly firstError: string | null
+    readonly removed: number
+    readonly remaining: number | null
+  }
 }

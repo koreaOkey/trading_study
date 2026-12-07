@@ -1,5 +1,7 @@
 import { z } from "zod"
 
+import { VERDICT_KEY_PATTERN } from "./verdictPlan"
+
 import {
   captureDraftPayloadSchema,
   capturePayloadSchema,
@@ -348,3 +350,16 @@ export const extensionMessageSchema = z.discriminatedUnion("kind", [
     body: z.unknown().optional(),
   }),
 ])
+
+// 판정 그리기 — separate from extensionMessageSchema (no backend settings).
+export const fetchVerdictMessageSchema = z.object({
+  kind: z.literal("fetch-verdict"),
+  key: z.string().regex(VERDICT_KEY_PATTERN),
+})
+
+export const fetchVerdictMessageResponseSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), body: z.unknown() }),
+  z.object({ ok: z.literal(false), error: z.string(), status: z.number().int().optional() }),
+])
+
+export type FetchVerdictMessageResponse = z.infer<typeof fetchVerdictMessageResponseSchema>

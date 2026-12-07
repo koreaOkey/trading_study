@@ -17,6 +17,7 @@ import { applyCandidate, openSheet, renderOverlay, ROOT_ID } from "./overlayView
 import { bindPracticeTab } from "./practiceTab"
 import { bindReviewHistory } from "./reviewHistory"
 import { restoreDraft } from "./storage"
+import { mountVerdictOverlay } from "./verdictOverlay"
 import { bindTradingViewBridge, requestFreshPageMetadata } from "./tradingViewBridge"
 
 const initialState: OverlayState = {
@@ -71,3 +72,4 @@ const mount = async (): Promise<void> => {
 }
 
 void mount()
+mountVerdictOverlay()

@@ -27,6 +27,9 @@ import type {
   SaveCaptureMessageResponse,
   UniverseScope,
 } from "./messageProtocol"
+import { VERDICT_BASE_URL } from "./verdictPlan"
+import { fetchVerdictMessageSchema } from "./messageProtocol"
+import type { FetchVerdictMessageResponse } from "./messageProtocol"
 import { captureResponseSchema, decisionReviewResultSchema } from "./types"
 import type { CapturePayload, DistributiveOmit } from "./types"
 
@@ -568,4 +571,29 @@ chrome.action.onClicked.addListener((tab) => {
   if (tab.id !== undefined) {
     void chrome.tabs.sendMessage(tab.id, { kind: "open-sheet" })
   }
+})
+
+// ── 판정 그리기: chart-agent verdict files (tailnet dashboard server) ──
+// Fetched here, not in the page, to stay clear of TradingView's CSP/CORS.
+const fetchVerdict = async (key: string): Promise<FetchVerdictMessageResponse> => {
+  try {
+    const response = await ky.get(`${VERDICT_BASE_URL}/verdictsdata/stocks/${key}.json`, {
+      retry: { limit: 1 },
+      throwHttpErrors: false,
+      timeout: 15_000,
+      cache: "no-cache",
+    })
+    if (response.status === 404) return { ok: false, error: "not_found", status: 404 }
+    if (!response.ok) return { ok: false, error: `http_${response.status}`, status: response.status }
+    return { ok: true, body: await response.json<unknown>() }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message.slice(0, 200) : String(error) }
+  }
+}
+
+chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+  const parsed = fetchVerdictMessageSchema.safeParse(message)
+  if (!parsed.success) return false
+  void fetchVerdict(parsed.data.key).then(sendResponse)
+  return true
 })
