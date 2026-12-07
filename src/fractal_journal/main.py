@@ -53,6 +53,7 @@ from fractal_journal.practice_models import (
     PracticeSessionView,
     PracticeStats,
     PracticeStyle,
+    SetupChoice,
     StylePreset,
 )
 from fractal_journal.practice_service import PracticeError, PracticeService
@@ -60,6 +61,7 @@ from fractal_journal.practice_store import (
     FilePracticeStore,
     PracticeSessionNotFoundError,
 )
+from fractal_journal.practice_swing import FileSwingBank
 from fractal_journal.provider import FixtureOhlcvProvider, OhlcvProvider
 from fractal_journal.review_service import DecisionReviewService
 from fractal_journal.schemas import (
@@ -216,12 +218,15 @@ def create_app(
         query_service=query_service or create_chart_query_service(resolved_settings),
         universe_query_store=FileUniverseQueryStore(resolved_settings.data_dir),
         universe_query_service=(
-            universe_query_service
-            or create_universe_query_service(resolved_settings)
+            universe_query_service or create_universe_query_service(resolved_settings)
         ),
         practice_service=PracticeService(
             FileProblemBank(resolved_settings.practice_bank_path),
             FilePracticeStore(resolved_settings.data_dir),
+            swing_bank=FileSwingBank(
+                resolved_settings.practice_swing_bank_path,
+                resolved_settings.practice_swing_start,
+            ),
         ),
         daily_query_source=(
             # An injected provider (tests) bypasses credential-based assembly
@@ -717,6 +722,9 @@ class PracticeSessionCreate(BaseModel):
 
     market: MarketChoice = "any"
     style: PracticeStyle = PracticeStyle.SCALP
+    # Swing only (added for extension v3; older clients omit both).
+    setup: SetupChoice = "any"
+    client_version: int = Field(default=0, ge=0, le=1000)
 
 
 def _install_practice_error_handlers(app: FastAPI) -> None:
@@ -752,7 +760,14 @@ def _register_practice_read_routes(app: FastAPI, services: AppServices) -> None:
     def practice_styles(
         _: Annotated[None, Depends(_check_auth(services))],
     ) -> tuple[StylePreset, ...]:
+        # Pre-swing extensions read this route: swing stays disabled here.
         return practice.presets()
+
+    @app.get("/api/practice/styles/v3")
+    def practice_styles_v3(
+        _: Annotated[None, Depends(_check_auth(services))],
+    ) -> tuple[StylePreset, ...]:
+        return practice.presets(client_version=3)
 
     @app.get("/api/practice/bank")
     def practice_bank(
@@ -779,7 +794,14 @@ def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
         payload: PracticeSessionCreate,
         _: Annotated[None, Depends(_check_write_auth(services))],
     ) -> PracticeSessionView:
-        return practice.view(practice.create_session(payload.market, payload.style))
+        return practice.view(
+            practice.create_session(
+                payload.market,
+                payload.style,
+                payload.setup,
+                payload.client_version,
+            ),
+        )
 
     @app.get("/api/practice/sessions/{session_id}")
     def get_practice_session(

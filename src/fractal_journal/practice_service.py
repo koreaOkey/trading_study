@@ -12,11 +12,16 @@ excluded from cumulative statistics, but are still stored and scored.
 import random
 import secrets
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from fractal_journal.practice_bank import FileProblemBank, pick_problem, to_public
+from fractal_journal.practice_bank import (
+    BankUnavailableError,
+    FileProblemBank,
+    pick_problem,
+    to_public,
+)
 from fractal_journal.practice_engine import (
     SimulationInput,
     hold_end_seconds,
@@ -25,10 +30,15 @@ from fractal_journal.practice_engine import (
 from fractal_journal.practice_models import (
     ALLOW_PARTIAL_EXIT,
     ALLOW_WATCH_PLAN,
+    LUCK_MIN_SESSIONS,
+    SETUP_META,
     STYLE_PRESETS,
+    SWING_CLIENT_VERSION,
+    SWING_PRESET_FOR_OLD_CLIENTS,
     Alignment,
     BankSummary,
     BarsUpload,
+    ExitRule,
     GroupStats,
     IntegrityEvent,
     IntegrityEventCreate,
@@ -38,6 +48,7 @@ from fractal_journal.practice_models import (
     MarketChoice,
     PlanCreate,
     PlanSide,
+    PracticeProblem,
     PracticeSession,
     PracticeSessionView,
     PracticeStats,
@@ -45,6 +56,8 @@ from fractal_journal.practice_models import (
     ReplayBar,
     SessionPhase,
     SessionScore,
+    SetupChoice,
+    SetupStats,
     StylePreset,
     StyleStats,
     TradePlan,
@@ -58,6 +71,23 @@ from fractal_journal.practice_scoring import (
     window_index,
 )
 from fractal_journal.practice_store import FilePracticeStore, LegacySessionError
+from fractal_journal.practice_swing import (
+    FileSwingBank,
+    PlayedSwing,
+    decision_resolutions_for,
+    last_window_close,
+    normalize_bar_time,
+    normalize_daily_rows,
+    orders_from,
+    pick_swing,
+    plan_exit_times,
+    scoring_resolution_for,
+    setup_info,
+    swing_hold_end,
+    until_for_more,
+    window_of,
+)
+from fractal_journal.practice_swing_scoring import score_swing
 
 # The replay cursor sits one second before the open after selectDate (12/5
 # record: 13:29:59Z for a 13:30Z open); past open + 60 s means D0 was revealed.
@@ -86,6 +116,10 @@ class PracticeErrorCode(StrEnum):
     HORIZON_INVALID = "horizon_not_offered"
     RESOLUTION_INVALID = "resolution_not_offered"
     RESOLUTION_MISMATCH = "resolution_mismatch"
+    EXIT_RULE_INVALID = "exit_rule_not_offered"
+    NO_STOP_INVALID = "no_stop_not_offered"
+    CLIENT_OUTDATED = "client_update_required"
+    NEED_MORE_BARS = "need_more_bars"
 
 
 _STATUS_422 = frozenset(
@@ -103,14 +137,18 @@ _STATUS_422 = frozenset(
         PracticeErrorCode.HORIZON_INVALID,
         PracticeErrorCode.RESOLUTION_INVALID,
         PracticeErrorCode.RESOLUTION_MISMATCH,
+        PracticeErrorCode.EXIT_RULE_INVALID,
+        PracticeErrorCode.NO_STOP_INVALID,
+        PracticeErrorCode.CLIENT_OUTDATED,
     },
 )
 
 
 class PracticeError(Exception):
-    def __init__(self, code: PracticeErrorCode) -> None:
-        super().__init__(code.value)
-        self.code: str = code.value
+    def __init__(self, code: PracticeErrorCode, detail: str | None = None) -> None:
+        text = code.value if detail is None else f"{code.value}:{detail}"
+        super().__init__(text)
+        self.code: str = text
         self.status: int = (
             410
             if code is PracticeErrorCode.LEGACY
@@ -133,30 +171,52 @@ def session_bars(session: PracticeSession) -> tuple[ReplayBar, ...]:
     return merge_bars(session.bars, (), session.problem.windows)
 
 
+def is_swing(session: PracticeSession) -> bool:
+    return session.style is PracticeStyle.SWING and session.problem.swing is not None
+
+
+def plan_hold_end(session: PracticeSession, plan: TradePlan) -> int:
+    """Scalp: close of D(horizon-1). Swing: close of D(horizon) (D0 = setup)."""
+    if is_swing(session):
+        return swing_hold_end(session.problem, plan.horizon_days)
+    return hold_end_seconds(session.problem.windows, plan.horizon_days)
+
+
+def scoring_resolution(session: PracticeSession, plan: TradePlan) -> str:
+    return plan.scoring_resolution or STYLE_PRESETS[session.style].scoring_resolution
+
+
 def _live_input(session: PracticeSession, plan: TradePlan) -> SimulationInput:
     """Pick the bars for the live view.
 
-    1-minute bars, or decision bars when those run further ahead (the user is
-    trading on 5/15-minute bars and 1-minute bars are only read at finish).
+    Scoring bars (scalp 1-minute, swing daily/60-minute), or decision bars
+    when those run further ahead (the user trades on coarser bars and the
+    scoring bars are only read at finish).
     """
-    hold_end = hold_end_seconds(session.problem.windows, plan.horizon_days)
+    hold_end = plan_hold_end(session, plan)
     fine = session_bars(session)
     coarse = merge_bars(session.live_bars, (), session.problem.windows)
     decision_s = resolution_seconds(plan.decision_resolution)
-    if coarse and (not fine or coarse[-1].time_s + decision_s > fine[-1].time_s + 60):
-        return SimulationInput(
-            plan,
-            session.intents,
-            coarse,
-            hold_end,
-            bar_seconds=decision_s,
-        )
+    fine_s = resolution_seconds(scoring_resolution(session, plan))
+    swing = is_swing(session)
+    use_coarse = bool(coarse) and (
+        not fine or coarse[-1].time_s + decision_s > fine[-1].time_s + fine_s
+    )
+    bars = coarse if use_coarse else fine
+    bar_s = decision_s if use_coarse else fine_s
     return SimulationInput(
         plan,
         session.intents,
-        fine,
+        bars,
         hold_end,
-        intent_offset_s=max(0, decision_s - 60),
+        bar_seconds=bar_s,
+        intent_offset_s=0 if use_coarse else max(0, decision_s - fine_s),
+        orders_from_s=orders_from(session.problem) if swing else None,
+        exit_times=(
+            plan_exit_times(session.problem, plan, session.history_bars, bars, bar_s)
+            if swing
+            else frozenset()
+        ),
     )
 
 
@@ -198,6 +258,9 @@ class _Collector:
         self.held: list[bool] = []
         self.levels: list[bool] = []
         self.luck: list[float] = []
+        self.setups: dict[str, dict[str, list[float]]] = defaultdict(
+            lambda: defaultdict(list),
+        )
 
     def add(self, session: PracticeSession, score: SessionScore) -> None:
         big = score.big_picture
@@ -227,6 +290,8 @@ class _Collector:
         if plan is not None:
             self.buckets["decision"][plan.decision_resolution].append(r)
             self.buckets["context"][plan.context_resolution].append(r)
+            self.buckets["exit_rule"][plan.exit_rule.value].append(r)
+        self._add_setup(session, score, r)
         self.buckets["adherence"][
             "adherent" if execution.adherent else "deviated"
         ].append(r)
@@ -238,6 +303,43 @@ class _Collector:
             self.buckets["tag"][tag].append(r)
         if score.luck is not None and score.luck.actual_percentile is not None:
             self.luck.append(score.luck.actual_percentile)
+
+    def _add_setup(
+        self, session: PracticeSession, score: SessionScore, r: float
+    ) -> None:
+        detail = session.problem.swing
+        if detail is None:
+            return
+        bucket = self.setups[detail.setup.value]
+        bucket["actual"].append(r)
+        reference = score.reference
+        if reference is not None and reference.r is not None:
+            bucket["reference"].append(reference.r)
+            if reference.diff_r is not None:
+                bucket["diff"].append(reference.diff_r)
+        if score.luck is not None and score.luck.actual_percentile is not None:
+            bucket["luck"].append(score.luck.actual_percentile)
+
+    def setup_stats(self) -> dict[str, SetupStats]:
+        result: dict[str, SetupStats] = {}
+        for name, bucket in sorted(self.setups.items()):
+            luck = bucket["luck"]
+            diff = bucket["diff"]
+            result[name] = SetupStats(
+                setup=name,
+                overall=_group(bucket["actual"]),
+                reference=_group(bucket["reference"]),
+                mean_diff_vs_reference_r=(
+                    round(sum(diff) / len(diff), 4) if diff else None
+                ),
+                luck_sessions=len(luck),
+                mean_luck_percentile=(
+                    round(sum(luck) / len(luck), 2)
+                    if len(luck) >= LUCK_MIN_SESSIONS
+                    else None
+                ),
+            )
+        return result
 
 
 def _style_stats(style: PracticeStyle, finished: list[PracticeSession]) -> StyleStats:
@@ -277,8 +379,13 @@ def _style_stats(style: PracticeStyle, finished: list[PracticeSession]) -> Style
         mean_luck_percentile=(
             round(sum(collector.luck) / len(collector.luck), 2)
             if collector.luck
+            and (
+                style is PracticeStyle.SCALP or len(collector.luck) >= LUCK_MIN_SESSIONS
+            )
             else None
         ),
+        by_exit_rule=_groups(b["exit_rule"]) if style is PracticeStyle.SWING else {},
+        by_setup=collector.setup_stats(),
     )
 
 
@@ -312,7 +419,7 @@ def _validate_intent(payload: IntentCreate, live: LiveState, plan: TradePlan) ->
             raise PracticeError(PracticeErrorCode.FRACTION_REQUIRED)
         position = live.position_units
         reducing = position != 0 and (position > 0) != (payload.kind == "buy")
-        if not reducing and live.stop is None:
+        if not reducing and live.stop is None and not plan.no_stop:
             raise PracticeError(PracticeErrorCode.STOP_REQUIRED)
         if reducing and not ALLOW_PARTIAL_EXIT and payload.fraction < abs(position):
             raise PracticeError(PracticeErrorCode.PARTIAL_EXIT_DISABLED)
@@ -344,10 +451,12 @@ class PracticeService:
         bank: FileProblemBank,
         store: FilePracticeStore,
         *,
+        swing_bank: FileSwingBank | None = None,
         rng: random.Random | None = None,
         clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         self._bank: FileProblemBank = bank
+        self._swing_bank: FileSwingBank | None = swing_bank
         self._store: FilePracticeStore = store
         self._rng: random.Random = rng or random.Random()  # noqa: S311
         self._clock: Callable[[], datetime] = clock
@@ -355,6 +464,18 @@ class PracticeService:
     @staticmethod
     def view(session: PracticeSession) -> PracticeSessionView:
         finished = session.phase is SessionPhase.FINISHED
+        live = session.score.live if session.score is not None else live_state(session)
+        problem = to_public(session.problem)
+        if is_swing(session):
+            # D0 (the setup day) must be fully on screen: replay starts at D1.
+            problem = problem.model_copy(
+                update={
+                    "setup": setup_info(session.problem),
+                    "replay_start_ms": int(
+                        session.problem.windows[1].open_utc.timestamp() * 1000,
+                    ),
+                },
+            )
         return PracticeSessionView(
             schema_version=session.schema_version,
             session_id=session.session_id,
@@ -362,12 +483,11 @@ class PracticeService:
             phase=session.phase,
             style=session.style,
             preset=STYLE_PRESETS[session.style],
-            problem=to_public(session.problem),
+            problem=problem,
+            finish_until_s=_finish_until(session, live),
             plan=session.plan,
             intents=session.intents,
-            live=session.score.live
-            if session.score is not None
-            else live_state(session),
+            live=live,
             integrity=session.integrity,
             skipped=session.skipped,
             score=session.score,
@@ -375,11 +495,27 @@ class PracticeService:
         )
 
     @staticmethod
-    def presets() -> tuple[StylePreset, ...]:
-        return tuple(STYLE_PRESETS.values())
+    def presets(client_version: int = 0) -> tuple[StylePreset, ...]:
+        """Old extensions (no swing flow) keep seeing swing as disabled."""
+        if client_version >= SWING_CLIENT_VERSION:
+            return tuple(STYLE_PRESETS.values())
+        return tuple(
+            SWING_PRESET_FOR_OLD_CLIENTS
+            if preset.style is PracticeStyle.SWING
+            else preset
+            for preset in STYLE_PRESETS.values()
+        )
 
     def bank_summary(self, style: PracticeStyle = PracticeStyle.SCALP) -> BankSummary:
-        return self._bank.summary(len(self._store.played_problem_ids()), style)
+        played = self._store.played_problem_ids()
+        if style is PracticeStyle.SWING:
+            swing_played = sum(1 for p in played if p.startswith("sw-"))
+            if self._swing_bank is None:
+                return FileSwingBank(self._bank.path.with_name("_missing")).summary(
+                    swing_played,
+                )
+            return self._swing_bank.summary(swing_played)
+        return self._bank.summary(len(played), style)
 
     def stats(self) -> PracticeStats:
         return compute_stats(self._store.list_all(), len(self._store.list_legacy()))
@@ -394,12 +530,19 @@ class PracticeService:
         self,
         market: MarketChoice,
         style: PracticeStyle = PracticeStyle.SCALP,
+        setup: SetupChoice = "any",
+        client_version: int = 0,
     ) -> PracticeSession:
         if not STYLE_PRESETS[style].enabled:
             raise PracticeError(PracticeErrorCode.STYLE_UNAVAILABLE)
-        bank = self._bank.load()
         played = self._store.played_problem_ids()
-        problem = pick_problem(bank.problems, market, played, self._rng, style)
+        if style is PracticeStyle.SWING:
+            if client_version < SWING_CLIENT_VERSION:
+                raise PracticeError(PracticeErrorCode.CLIENT_OUTDATED)
+            problem = self._pick_swing(market, setup, played)
+        else:
+            bank = self._bank.load()
+            problem = pick_problem(bank.problems, market, played, self._rng, style)
         if problem is None:
             raise PracticeError(PracticeErrorCode.NO_PROBLEM)
         session = PracticeSession(
@@ -410,6 +553,35 @@ class PracticeService:
             problem=problem,
         )
         return self._store.save(session)
+
+    def _pick_swing(
+        self,
+        market: MarketChoice,
+        setup: SetupChoice,
+        played: frozenset[str],
+    ) -> PracticeProblem | None:
+        bank = self._swing_bank
+        if bank is None:
+            message = "problem_bank_missing"
+            raise BankUnavailableError(message)
+        history = [
+            PlayedSwing(s.problem.tv_symbol, s.problem.market, s.problem.day)
+            for s in self._store.list_all()
+            if s.style is PracticeStyle.SWING
+        ]
+        calendars = {m: bank.calendar_index(m) for m in ("kr", "us")}
+        entries = bank.entries()
+        for _ in range(5):  # an entry may not expand (calendar end): redraw
+            entry = pick_swing(
+                entries, market, setup, played, history, calendars, self._rng
+            )
+            if entry is None:
+                return None
+            problem = bank.expand(entry)
+            if problem is not None:
+                return problem
+            played = played | {entry.problem_id}
+        return None
 
     def _server_event(
         self,
@@ -432,16 +604,26 @@ class PracticeService:
         if payload.side is PlanSide.WATCH and not ALLOW_WATCH_PLAN:
             raise PracticeError(PracticeErrorCode.WATCH_DISABLED)
         preset = STYLE_PRESETS[session.style]
-        horizon = payload.horizon_days or preset.default_horizon
-        if horizon not in preset.horizons or horizon > len(session.problem.windows):
-            raise PracticeError(PracticeErrorCode.HORIZON_INVALID)
-        decision = _norm(payload.decision_resolution or preset.decision_resolutions[0])
+        swing = is_swing(session)
+        if (payload.no_stop or payload.exit_rule is not ExitRule.FIXED) and not swing:
+            raise PracticeError(
+                PracticeErrorCode.NO_STOP_INVALID
+                if payload.no_stop
+                else PracticeErrorCode.EXIT_RULE_INVALID,
+            )
+        horizon = self._horizon(session, payload)
+        offered = (
+            decision_resolutions_for(session.problem)
+            if swing
+            else preset.decision_resolutions
+        )
+        decision = _norm(payload.decision_resolution or offered[0])
         context = _norm(payload.context_resolution or preset.context_resolutions[0])
-        if decision not in preset.decision_resolutions or (
-            context not in preset.context_resolutions
-        ):
+        if decision not in offered or context not in preset.context_resolutions:
             raise PracticeError(PracticeErrorCode.RESOLUTION_INVALID)
-        open_s = int(session.problem.windows[0].open_utc.timestamp())
+        # Swing: D0 (the setup day) is on screen; orders start with D1.
+        lock_window = session.problem.windows[1 if swing else 0]
+        open_s = int(lock_window.open_utc.timestamp())
         events = list(session.integrity)
         replay_time = payload.replay.replay_time_s
         if replay_time > open_s + LOCK_GRACE_SECONDS:
@@ -464,6 +646,14 @@ class PracticeService:
             horizon_days=horizon,
             decision_resolution=decision,
             context_resolution=context,
+            exit_rule=payload.exit_rule,
+            scoring_resolution=(
+                scoring_resolution_for(session.problem, decision)
+                if swing
+                else preset.scoring_resolution
+            ),
+            risk_unit=_no_stop_risk(session, payload),
+            no_stop=payload.no_stop,
             tags=tuple(tag.strip()[:40] for tag in payload.tags if tag.strip()),
             scenario=payload.scenario.strip(),
             replay_time_s=replay_time,
@@ -479,6 +669,25 @@ class PracticeService:
             ),
         )
 
+    @staticmethod
+    def _horizon(session: PracticeSession, payload: PlanCreate) -> int:
+        preset = STYLE_PRESETS[session.style]
+        if payload.exit_rule is not ExitRule.FIXED:
+            if (
+                payload.exit_rule not in preset.trend_exits
+                or preset.trend_cap_days is None
+            ):
+                raise PracticeError(PracticeErrorCode.EXIT_RULE_INVALID)
+            return preset.trend_cap_days
+        default = preset.default_horizon
+        detail = session.problem.swing
+        if detail is not None:
+            default = SETUP_META[detail.setup].default_horizon
+        horizon = payload.horizon_days or default
+        if horizon not in preset.horizons or horizon > len(session.problem.windows):
+            raise PracticeError(PracticeErrorCode.HORIZON_INVALID)
+        return horizon
+
     def _require_trading(self, session_id: str) -> tuple[PracticeSession, TradePlan]:
         session = self.get(session_id)
         if session.phase is not SessionPhase.TRADING or session.plan is None:
@@ -493,7 +702,9 @@ class PracticeService:
         session, plan = self._require_trading(session_id)
         windows = session.problem.windows
         resolution = _norm(payload.resolution)
-        scoring = STYLE_PRESETS[session.style].scoring_resolution
+        scoring = scoring_resolution(session, plan)
+        if is_swing(session) and resolution == "D":
+            return self._store.save(_with_daily(session, plan, payload.bars))
         if resolution == scoring:
             merged = merge_bars(session.bars, payload.bars, windows)
             update = {"bars": to_rows(merged)}
@@ -514,12 +725,20 @@ class PracticeService:
         ):
             raise PracticeError(PracticeErrorCode.RESOLUTION_MISMATCH)
         windows = session.problem.windows
+        if is_swing(session):
+            bar = bar.model_copy(
+                update={
+                    "time_s": normalize_bar_time(
+                        session.problem, bar.time_s, plan.decision_resolution
+                    ),
+                },
+            )
         if window_index(windows, bar.time_s) is None:
             raise PracticeError(PracticeErrorCode.BAR_OUTSIDE)
-        if bar.time_s > hold_end_seconds(windows, plan.horizon_days):
+        if bar.time_s > plan_hold_end(session, plan):
             raise PracticeError(PracticeErrorCode.AFTER_HOLD)
         row = (bar.time_s, bar.open, bar.high, bar.low, bar.close, bar.volume)
-        scoring = STYLE_PRESETS[session.style].scoring_resolution
+        scoring = scoring_resolution(session, plan)
         field = "bars" if plan.decision_resolution == scoring else "live_bars"
         existing = session.bars if field == "bars" else session.live_bars
         with_bar = session.model_copy(
@@ -586,6 +805,8 @@ class PracticeService:
         if session.phase is SessionPhase.FINISHED:
             raise PracticeError(PracticeErrorCode.FINISHED)
         plan = session.plan
+        if is_swing(session):
+            return self._finish_swing(session, plan, payload)
         windows = session.problem.windows
         scoring = STYLE_PRESETS[session.style].scoring_resolution
         uploaded = _norm(payload.resolution)
@@ -608,26 +829,10 @@ class PracticeService:
             scored, resolution = coarse, plan.decision_resolution
         else:
             raise PracticeError(PracticeErrorCode.INSUFFICIENT_BARS)
-        events = list(session.integrity)
-        offset = max(0, resolution_seconds(plan.decision_resolution) - 60)
-        times = [bar.time_s for bar in scored]
-        step = resolution_seconds(resolution)
-        missing = [
-            i.seq
-            for i in session.intents
-            if not any(
-                t <= i.bar_time_s + (offset if resolution == scoring else 0) < t + step
-                for t in times
-            )
+        events = [
+            *session.integrity,
+            *self._missing_intents(session, plan, scored, resolution),
         ]
-        if missing:
-            events.append(
-                self._server_event(
-                    "action_bar_missing",
-                    f"intent seq {missing[:5]} not covered by scored bars",
-                    None,
-                ),
-            )
         now = self._clock()
         stored = session.model_copy(
             update={"bars": to_rows(bars), "live_bars": to_rows(coarse)},
@@ -643,3 +848,156 @@ class PracticeService:
                 },
             ),
         )
+
+    def _missing_intents(
+        self,
+        session: PracticeSession,
+        plan: TradePlan,
+        scored: Sequence[ReplayBar],
+        resolution: str,
+    ) -> list[IntegrityEvent]:
+        step = resolution_seconds(resolution)
+        offset = max(0, resolution_seconds(plan.decision_resolution) - step)
+        times = [bar.time_s for bar in scored]
+        missing = [
+            i.seq
+            for i in session.intents
+            if not any(t <= i.bar_time_s + offset < t + step for t in times)
+        ]
+        if not missing:
+            return []
+        return [
+            self._server_event(
+                "action_bar_missing",
+                f"intent seq {missing[:5]} not covered by scored bars",
+                None,
+            ),
+        ]
+
+    def _finish_swing(
+        self,
+        session: PracticeSession,
+        plan: TradePlan,
+        payload: BarsUpload,
+    ) -> PracticeSession:
+        """Score on replay bars; ask for more bars while a rule is still open.
+
+        Raises ``need_more_bars:<until_s>`` (after saving what was uploaded)
+        when the user's trend exit or the setup's reference rule has not
+        resolved yet and the replay can still go further. ``final`` uploads
+        are scored as they are.
+        """
+        windows = session.problem.windows
+        scoring = scoring_resolution(session, plan)
+        uploaded = _norm(payload.resolution)
+        stored = session
+        if uploaded == "D":
+            stored = _with_daily(session, plan, payload.bars)
+            rows: Sequence[Sequence[float | None]] = ()
+        else:
+            rows = payload.bars
+        fine = merge_bars(stored.bars, rows if uploaded == scoring else (), windows)
+        coarse = merge_bars(
+            stored.live_bars,
+            rows
+            if uploaded == plan.decision_resolution and uploaded != scoring
+            else (),
+            windows,
+        )
+        stored = stored.model_copy(
+            update={"bars": to_rows(fine), "live_bars": to_rows(coarse)}
+        )
+
+        def tradable(series: Sequence[ReplayBar]) -> bool:
+            return any((window_of(session.problem, b.time_s) or 0) >= 1 for b in series)
+
+        if tradable(fine):
+            scored, resolution = fine, scoring
+        elif tradable(coarse):
+            scored, resolution = coarse, plan.decision_resolution
+        else:
+            raise PracticeError(PracticeErrorCode.INSUFFICIENT_BARS)
+        now = self._clock()
+        score = score_swing(stored, scored, now, resolution)
+        last = scored[-1].time_s
+        open_rule = "hold_end_not_reached" in score.warnings or (
+            "reference_rule_open" in score.warnings
+        )
+        if (
+            open_rule
+            and not payload.final
+            and last < last_window_close(session.problem)
+        ):
+            self._store.save(stored)
+            raise PracticeError(
+                PracticeErrorCode.NEED_MORE_BARS,
+                str(until_for_more(session.problem, last)),
+            )
+        events = [
+            *session.integrity,
+            *self._missing_intents(stored, plan, scored, resolution),
+        ]
+        return self._store.save(
+            stored.model_copy(
+                update={
+                    "phase": SessionPhase.FINISHED,
+                    "score": score,
+                    "integrity": tuple(events),
+                    "finished_at_utc": now,
+                },
+            ),
+        )
+
+
+def _no_stop_risk(session: PracticeSession, payload: PlanCreate) -> float | None:
+    """1R for a no-stop swing plan: 2 ATR14 at the planned average entry."""
+    detail = session.problem.swing
+    if not payload.no_stop or detail is None or not payload.entries:
+        return None
+    average = sum(level.price * level.weight for level in payload.entries) / sum(
+        level.weight for level in payload.entries
+    )
+    return round(2 * detail.atr_ratio * average, 6)
+
+
+def _with_daily(
+    session: PracticeSession,
+    plan: TradePlan,
+    rows: Sequence[Sequence[float | None]],
+) -> PracticeSession:
+    """Daily upload: history before D0 (MAs) + D0.. bars when scoring on D."""
+    history, inside = normalize_daily_rows(session.problem, rows)
+    merged: dict[int, tuple[int, float, float, float, float, float | None]] = {
+        int(row[0]): row for row in session.history_bars
+    }
+    merged.update({row[0]: row for row in history})
+    update: dict[str, object] = {
+        "history_bars": tuple(merged[key] for key in sorted(merged))[-80:],
+    }
+    if inside and scoring_resolution(session, plan) == "D":
+        update["bars"] = to_rows(
+            merge_bars(session.bars, inside, session.problem.windows)
+        )
+    return session.model_copy(update=update)
+
+
+def _finish_until(session: PracticeSession, live: LiveState | None) -> int | None:
+    """Swing: how far the extension should reveal before the first finish try."""
+    plan = session.plan
+    if (
+        not is_swing(session)
+        or plan is None
+        or session.phase is not SessionPhase.TRADING
+    ):
+        return None
+    detail = session.problem.swing
+    assert detail is not None  # noqa: S101 — is_swing
+    candidates: list[int] = []
+    if plan.exit_rule is ExitRule.FIXED:
+        candidates.append(plan_hold_end(session, plan))
+    reference_days = SETUP_META[detail.setup].default_horizon
+    if detail.setup.value != "rsi2":
+        candidates.append(swing_hold_end(session.problem, reference_days))
+    last = live.last_bar_time_s if live is not None else None
+    candidates.append(until_for_more(session.problem, last))
+    return max(candidates)

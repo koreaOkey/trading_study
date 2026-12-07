@@ -14,8 +14,11 @@ for every bar it applies, in order:
    target's units at the target, or at the open when gapped through;
 4. the user's intents recorded on this bar (manual buy/sell at this bar's
    close, cancels, stop moves — order changes act from the next bar);
-5. at the hold-limit bar (last bar of session D(horizon_days-1)) the rest
-   of the position is closed at that bar's close.
+5. rule exits (swing: close below the 20/10-day MA, RSI(2) reference
+   rule: close above the 5-day MA) close the position at this bar's close;
+6. at the hold-limit bar (scalp: last bar of session D(horizon_days-1),
+   swing: last bar of D(horizon_days)) the rest of the position is closed at
+   that bar's close.
 
 A bar that touches the stop and a target is resolved stop-first.
 """
@@ -47,8 +50,15 @@ def hold_end_seconds(windows: Sequence[SessionWindow], horizon_days: int) -> int
 
 
 def plan_r_unit(plan: TradePlan) -> float | None:
-    """Price distance of 1R: full plan filled at its limits, then stopped."""
-    if plan.side is PlanSide.WATCH or plan.stop is None or not plan.entries:
+    """Price distance of 1R: full plan filled at its limits, then stopped.
+
+    Plans without a stop (swing RSI(2)) carry an explicit ``risk_unit``.
+    """
+    if plan.side is PlanSide.WATCH:
+        return None
+    if plan.risk_unit is not None:
+        return plan.risk_unit
+    if plan.stop is None or not plan.entries:
         return None
     average = sum(level.price * level.weight for level in plan.entries) / sum(
         level.weight for level in plan.entries
@@ -207,6 +217,12 @@ class SimulationInput:
     # bars, an intent acts at the close of the decision bar's last fine bar
     # (offset = decision seconds - bar seconds; 0 when the sizes match).
     intent_offset_s: int = 0
+    # Plan orders act only on bars after this time (swing: D0 is the setup
+    # day already on screen when the plan is locked; manual intents on the D0
+    # bar still fill at its close).
+    orders_from_s: int | None = None
+    # Bar times where a rule exit fires (close-based, computed by the caller).
+    exit_times: frozenset[int] = frozenset()
 
 
 @dataclass(slots=True)
@@ -308,8 +324,17 @@ def simulate(data: SimulationInput) -> SimulationResult:
     plan = data.plan
     bars = [bar for bar in data.bars if bar.time_s <= data.hold_end_s]
     book = _Book(stop=plan.stop, orders=_plan_orders(plan))
+    active_from = data.start_index
+    if data.orders_from_s is not None:
+        active_from = max(
+            active_from,
+            next(
+                (i for i, bar in enumerate(bars) if bar.time_s > data.orders_from_s),
+                len(bars),
+            ),
+        )
     for order in book.orders:
-        order.active_from = data.start_index
+        order.active_from = active_from
     intents_by_index: dict[int, list[Intent]] = {}
     for intent in sorted(data.intents, key=lambda item: item.seq):
         index = _index_at_or_before(bars, intent.bar_time_s + data.intent_offset_s)
@@ -321,6 +346,9 @@ def simulate(data: SimulationInput) -> SimulationResult:
         _process_orders(book, bar, index)
         for intent in intents_by_index.get(index, []):
             _apply_intent(book, intent, bar, plan.side)
+        if bar.time_s in data.exit_times and book.position != 0:
+            book.trade(bar.time_s, bar.close, -book.position, "rule_exit")
+            book.orders.clear()
         position_by_bar.append(book.position)
         if (
             data.stop_when_flat

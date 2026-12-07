@@ -45,6 +45,7 @@ MILLISECOND_EPOCH_FLOOR = 10_000_000_000
 OHLC_FIELDS = 5
 
 BarRow = tuple[int, float, float, float, float, float | None]
+NO_EXITS: frozenset[int] = frozenset()
 
 
 def _row_bar(row: Sequence[float | None]) -> ReplayBar | None:
@@ -273,25 +274,35 @@ def _shift(levels: Sequence[PlanLevel], shift: float) -> tuple[PlanLevel, ...]:
     )
 
 
-def simulate_luck(
+def simulate_luck(  # noqa: PLR0913
     plan: TradePlan,
     bars: Sequence[ReplayBar],
     d0_count: int,
     rng: random.Random,
     samples: int = LUCK_SAMPLES,
+    *,
+    start_offset: int = 0,
+    bar_seconds: int = 60,
+    exit_times: frozenset[int] = NO_EXITS,
 ) -> list[float]:
-    """R of the same plan shape started at random D0 bars.
+    """R of the same plan shape started at random bars.
 
-    Same level offsets from the start-bar open, weights, stop/target distances
-    and hold deadline as the real plan; no manual intents.
+    Scalp: a random D0 bar. Swing: a random bar among ``d0_count`` bars from
+    ``start_offset`` (the first sessions after the setup day). Same level
+    offsets from the start-bar open, weights, stop/target distances and hold
+    deadline as the real plan; no manual intents.
     """
-    if plan.side is PlanSide.WATCH or plan.stop is None or d0_count < MIN_LUCK_BARS:
+    if (
+        plan.side is PlanSide.WATCH
+        or (plan.stop is None and plan.risk_unit is None)
+        or d0_count < MIN_LUCK_BARS
+    ):
         return []
-    reference = bars[0].open
+    reference = bars[start_offset].open
     results: list[float] = []
     for _ in range(samples):
         start = rng.randrange(0, d0_count)
-        shift = bars[start].open - reference
+        shift = bars[start + start_offset].open - reference
         # Same deadline as the real plan: ``bars`` is already clipped to the
         # plan's hold end (last bar of session D(horizon_days - 1)).
         end = len(bars) - 1
@@ -299,7 +310,7 @@ def simulate_luck(
             update={
                 "entries": _shift(plan.entries, shift),
                 "targets": _shift(plan.targets, shift),
-                "stop": plan.stop + shift,
+                "stop": None if plan.stop is None else plan.stop + shift,
             },
         )
         result = simulate(
@@ -308,15 +319,17 @@ def simulate_luck(
                 intents=(),
                 bars=bars[: end + 1],
                 hold_end_s=bars[end].time_s,
-                start_index=start,
+                start_index=start + start_offset,
                 stop_when_flat=True,
+                bar_seconds=bar_seconds,
+                exit_times=exit_times,
             ),
         )
         results.append(total_r(result) or 0.0)
     return results
 
 
-def _percentile(value: float | None, samples: Sequence[float]) -> float | None:
+def percentile_of(value: float | None, samples: Sequence[float]) -> float | None:
     if value is None or not samples:
         return None
     below = sum(1 for sample in samples if sample < value - FLOAT_EPSILON)
@@ -324,7 +337,7 @@ def _percentile(value: float | None, samples: Sequence[float]) -> float | None:
     return round((below + 0.5 * equal) / len(samples) * 100.0, 2)
 
 
-def _execution(
+def execution_score(
     session: PracticeSession,
     bars: Sequence[ReplayBar],
     actual: SimulationResult,
@@ -419,8 +432,8 @@ def score_session(
     if samples:
         luck = LuckScore(
             samples=len(samples),
-            plan_percentile=_percentile(plan_r, samples),
-            actual_percentile=_percentile(actual_r, samples),
+            plan_percentile=percentile_of(plan_r, samples),
+            actual_percentile=percentile_of(actual_r, samples),
             random_mean_r=round(sum(samples) / len(samples), 4),
         )
     if scored_resolution != "1":
@@ -433,7 +446,7 @@ def score_session(
         ),
         big_picture=score_big_picture(plan, d0_bars, problem),
         plan_side=plan.side,
-        execution=_execution(session, held_bars, actual, plan_r),
+        execution=execution_score(session, held_bars, actual, plan_r),
         split=score_split(actual.live.fills, held_bars, actual.live.r_unit),
         entry_levels=tuple(
             score_level(level.price, held_bars, atr) for level in plan.entries

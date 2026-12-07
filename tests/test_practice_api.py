@@ -314,14 +314,15 @@ def test_style_presets_only_scalp_enabled(tmp_path: Path) -> None:
             for p in presets
         ] == [
             ("scalp", True, ["1", "5", "15"], ["240", "60"]),
-            ("swing", False, ["60", "240", "D"], ["D", "W"]),
+            ("swing", False, ["D", "240", "60"], ["D", "W"]),
         ]
         assert presets[0]["horizons"] == [1, 3]
         refused = client.post(
             "/api/practice/sessions", json={"style": "swing"}, headers=HEADERS
         )
         assert refused.status_code == 422
-        assert refused.json()["detail"] == "style_not_available"
+        # pre-swing extensions never send client_version
+        assert refused.json()["detail"] == "client_update_required"
         gone = client.post(
             "/api/practice/sessions", json={"style": "position"}, headers=HEADERS
         )

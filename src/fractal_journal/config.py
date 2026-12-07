@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 from typing import ClassVar
 
@@ -22,7 +23,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("TRFJ_STORAGE_DIR", "FJ_STORAGE_DIR"),
     )
     screenshot_dir: Path = Field(
-        default=Path("/home/lee/var/tradingview-fractal-replay-journal/storage/screenshots"),
+        default=Path(
+            "/home/lee/var/tradingview-fractal-replay-journal/storage/screenshots"
+        ),
         validation_alias=AliasChoices("TRFJ_SCREENSHOT_DIR", "FJ_SCREENSHOT_DIR"),
     )
     kis_token_cache_path: Path = Field(
@@ -59,6 +62,19 @@ class Settings(BaseSettings):
             "/home/lee/.local/share/tradingview-fractal-replay-journal/practice/problem_bank_v2.json",
         ),
         validation_alias="TRFJ_PRACTICE_BANK_PATH",
+    )
+    # Swing problems (scripts/build_swing_bank.py). D0 dates before
+    # practice_swing_start are not issued (TradingView daily replay depth is
+    # verified on the MacBook at deployment).
+    practice_swing_bank_path: Path = Field(
+        default=Path(
+            "/home/lee/.local/share/tradingview-fractal-replay-journal/practice/problem_bank_swing_v1.json",
+        ),
+        validation_alias="TRFJ_PRACTICE_SWING_BANK_PATH",
+    )
+    practice_swing_start: date = Field(
+        default=date(2005, 1, 1),
+        validation_alias="TRFJ_PRACTICE_SWING_START",
     )
     hermes_python_path: Path = Field(
         default=Path("/home/lee/hermes-agent/venv/bin/python3"),

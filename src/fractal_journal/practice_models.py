@@ -18,6 +18,10 @@ PRACTICE_SCHEMA_VERSION = "practice_session.v2"
 LEGACY_SCHEMA_V1 = "practice_session.v1"
 PRACTICE_SCORE_VERSION = "practice_score.v2"
 BANK_SCHEMA_VERSION = "practice_bank.v2"
+SWING_BANK_SCHEMA_VERSION = "practice_swing_bank.v1"
+# Extensions older than this do not know the swing flow; /styles keeps swing
+# disabled for them and session creation rejects swing without it.
+SWING_CLIENT_VERSION = 3
 
 # Defaults chosen on the user's behalf (12/7); kept as constants so they can be
 # flipped before deployment without touching the engine.
@@ -76,6 +80,25 @@ def resolution_seconds(resolution: str) -> int:
     return amount * (7 * 86_400 if unit == "W" else 86_400)
 
 
+class PracticeSetup(StrEnum):
+    """Swing problem setups (12/7 backtest, docs/practice-replay.md §11)."""
+
+    BREAKOUT = "breakout"
+    PULLBACK = "pullback"
+    RSI2 = "rsi2"
+
+
+SetupChoice = Literal["any", "breakout", "pullback", "rsi2"]
+
+
+class ExitRule(StrEnum):
+    """How the plan ends: fixed N trading days, or a close below the MA."""
+
+    FIXED = "fixed"
+    MA20 = "ma20"
+    MA10 = "ma10"
+
+
 class StylePreset(BaseModel):
     """Per-style settings (12/7 user decision); only enabled styles are issued."""
 
@@ -93,6 +116,11 @@ class StylePreset(BaseModel):
     horizons: tuple[int, ...]  # evaluation lengths offered, in trading days
     default_horizon: int
     note: str = ""
+    # Swing only: "trend to the end" exits (close below MA) and their cap.
+    trend_exits: tuple[ExitRule, ...] = ()
+    trend_cap_days: int | None = None
+    # Swing only: 60/240-minute replay depth (TradingView Premium, 2020-03).
+    intraday_since: date | None = None
 
 
 STYLE_PRESETS: dict[PracticeStyle, StylePreset] = {
@@ -106,19 +134,111 @@ STYLE_PRESETS: dict[PracticeStyle, StylePreset] = {
         horizons=(1, 3),
         default_horizon=3,
     ),
+    # 12/7 user decision on the #7 backtest: daily scoring by default; 60-
+    # minute scoring only for problems from 2020-04 with 60/240 decision bars.
     PracticeStyle.SWING: StylePreset(
         style=PracticeStyle.SWING,
         label="스윙",
-        enabled=False,
-        decision_resolutions=("60", "240", "D"),
-        # Placeholders until the user decides (swing practice survey pending):
+        enabled=True,
+        decision_resolutions=("D", "240", "60"),
         context_resolutions=("D", "W"),
-        scoring_resolution="60",
+        scoring_resolution="D",
         horizons=(5, 10, 20),
         default_horizon=10,
-        note="준비 중 — 평가 기간 미정, 60분 리플레이는 2020-03까지 확인",
+        note="평가 기간 5·10·20거래일 또는 추세 끝까지(최대 90거래일)",
+        trend_exits=(ExitRule.MA20, ExitRule.MA10),
+        trend_cap_days=90,
+        intraday_since=date(2020, 4, 1),
     ),
 }
+
+# Shown to extensions that predate the swing flow (GET /api/practice/styles).
+SWING_PRESET_FOR_OLD_CLIENTS = STYLE_PRESETS[PracticeStyle.SWING].model_copy(
+    update={"enabled": False, "note": "확장 업데이트 후 사용 가능"},
+)
+
+
+class StopChoice(BaseModel):
+    """Prefill for the plan's stop, as a ratio of the D0 close (cache prices).
+
+    The extension multiplies by the replay D0 close, so dividend/split
+    adjustment differences between Yahoo and TradingView cancel out.
+    """
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    key: Literal["box", "pct8", "atr1", "atr2", "none"]
+    label: str
+    ratio: float | None  # stop / D0 close; None = no stop (1R = 2 ATR)
+
+
+class SetupInfo(BaseModel):
+    """Public setup description for a swing problem (no outcome inside)."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    setup: PracticeSetup
+    label: str
+    conditions: tuple[str, ...]
+    backtest: str
+    no_edge: bool
+    default_horizon: int
+    recommend_trend_exit: bool
+    reference_rule: str
+    stops: tuple[StopChoice, ...]  # first = default
+    stop_note: str
+    atr_ratio: float  # ATR14 / D0 close (cache)
+    decision_resolutions: tuple[str, ...]  # offered for this problem's date
+
+
+class SetupMeta(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    label: str
+    backtest: str
+    no_edge: bool
+    default_horizon: int
+    recommend_trend_exit: bool
+    reference_rule: str
+    stop_note: str = ""
+
+
+# Backtest one-liners: report trading-study-20261207-143925.md (big400 2005~,
+# next-open entry, vs random entries into the same symbols).
+SETUP_META: dict[PracticeSetup, SetupMeta] = {
+    PracticeSetup.BREAKOUT: SetupMeta(
+        label="돌파",
+        backtest=(
+            "백테스트: 20일 보유 승률 55% · 무작위 진입 대비 우위 근거 없음"
+            " (90일 −1.2%p)"
+        ),
+        no_edge=True,
+        default_horizon=20,
+        recommend_trend_exit=True,
+        reference_rule="D0 종가 매수 · 박스 하단 손절 · 20거래일 보유",
+    ),
+    PracticeSetup.PULLBACK: SetupMeta(
+        label="눌림목",
+        backtest="백테스트: 10일 보유 승률 36% · 무작위와 차이 없음 (백분위 50)",
+        no_edge=False,
+        default_horizon=10,
+        recommend_trend_exit=False,
+        reference_rule="D0 종가 매수 · 1ATR 손절 · 10거래일 보유",
+        stop_note="1ATR 손절은 5일 안에 46%가 손절됩니다 — 빠른 패배가 많습니다",
+    ),
+    PracticeSetup.RSI2: SetupMeta(
+        label="RSI(2) 과매도 반등",
+        backtest=(
+            "백테스트: 5일선 위 종가 청산 승률 69% · 무작위 대비 소폭 우위"
+            " (+0.3%p, 백분위 56~58)"
+        ),
+        no_edge=False,
+        default_horizon=5,
+        recommend_trend_exit=False,
+        reference_rule="D0 종가 매수 · 손절 없음 · 종가가 5일선 위면 청산 (최대 90일)",
+    ),
+}
+LUCK_MIN_SESSIONS = 30
 
 
 class Alignment(StrEnum):
@@ -173,6 +293,23 @@ class PracticeProblem(BaseModel):
     day_type: DayType
     daily_open: float = Field(gt=0)
     followups: tuple[DailySummary, ...] = Field(default=(), max_length=259)
+    swing: "SwingDetail | None" = None
+
+
+class SwingDetail(BaseModel):
+    """Swing-only problem data. ``reference_*`` (cache outcome) stays hidden."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    setup: PracticeSetup
+    conditions: tuple[str, ...] = Field(max_length=12)
+    atr_ratio: float = Field(gt=0)  # ATR14 / D0 close
+    stops: tuple[StopChoice, ...] = Field(min_length=1, max_length=3)
+    # Closes of the 19 sessions before D0 / D0 close (cache). Fallback for the
+    # MA exits when the replay history upload is short.
+    seed_ratios: tuple[float, ...] = Field(default=(), max_length=40)
+    reference_r: float  # setup rule on cache daily bars (stratification)
+    reference_bucket: Literal["loss", "flat", "win"]
 
 
 class PublicProblem(BaseModel):
@@ -189,6 +326,7 @@ class PublicProblem(BaseModel):
     day: date
     windows: tuple[SessionWindow, ...]
     replay_start_ms: int
+    setup: SetupInfo | None = None
 
 
 class ReplayBar(BaseModel):
@@ -238,6 +376,10 @@ class PlanCreate(BaseModel):
     horizon_days: int | None = Field(default=None, ge=1, le=260)
     decision_resolution: str | None = Field(default=None, max_length=8)
     context_resolution: str | None = Field(default=None, max_length=8)
+    # Swing: "trend to the end" exit; horizon_days is then the cap.
+    exit_rule: ExitRule = ExitRule.FIXED
+    # Swing RSI(2): plan without a stop (1R = 2 ATR, set by the server).
+    no_stop: bool = False
     tags: tuple[str, ...] = Field(default=(), max_length=12)
     scenario: str = Field(default="", max_length=300)
     replay: ReplaySnapshot
@@ -249,9 +391,14 @@ class PlanCreate(BaseModel):
                 message = "watch_plan_has_orders"
                 raise ValueError(message)
             return self
-        if not self.entries or self.stop is None:
+        if self.no_stop and self.stop is not None:
+            message = "no_stop_plan_has_stop"
+            raise ValueError(message)
+        if not self.entries or (self.stop is None and not self.no_stop):
             message = "entries_and_stop_required"
             raise ValueError(message)
+        if self.stop is None:
+            return self._check_targets(1.0 if self.side is PlanSide.LONG else -1.0)
         if abs(sum(level.weight for level in self.entries) - 100) > WEIGHT_TOLERANCE:
             message = "entry_weights_must_sum_100"
             raise ValueError(message)
@@ -262,6 +409,9 @@ class PlanCreate(BaseModel):
         if any((level.price - self.stop) * sign <= 0 for level in self.entries):
             message = "stop_on_wrong_side"
             raise ValueError(message)
+        return self._check_targets(sign)
+
+    def _check_targets(self, sign: float) -> Self:
         worst_entry = (
             max(level.price for level in self.entries)
             if sign > 0
@@ -287,6 +437,12 @@ class TradePlan(BaseModel):
     horizon_days: int = Field(ge=1)
     decision_resolution: str = "1"
     context_resolution: str = "240"
+    exit_rule: ExitRule = ExitRule.FIXED
+    # Bars the finish score is computed on ("1" scalp; "D" or "60" swing).
+    scoring_resolution: str | None = None
+    # Price distance of 1R when the plan has no stop (swing RSI(2): 2 ATR).
+    risk_unit: float | None = Field(default=None, gt=0)
+    no_stop: bool = False
     tags: tuple[str, ...]
     scenario: str
     replay_time_s: int
@@ -328,8 +484,11 @@ class Intent(BaseModel):
 class BarsUpload(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    # "1" (scoring bars) or the plan's decision resolution (live-only bars)
+    # "1" (scoring bars) or the plan's decision resolution (live-only bars);
+    # swing also takes "D" (history before D0 + daily bars) and "60".
     resolution: str = Field(default="1", max_length=8)
+    # Swing finish: last attempt — score even if a rule still needs bars.
+    final: bool = False
     # [time_s, open, high, low, close, volume|None] 1-minute bars revealed by
     # TradingView replay (D0..D2 regular sessions; others are dropped).
     bars: tuple[tuple[float, float, float, float, float, float | None], ...] = Field(
@@ -363,7 +522,14 @@ class IntegrityEvent(BaseModel):
 
 
 # ── simulation view ────────────────────────────────────────────────────
-FillSource = Literal["plan_entry", "target", "stop", "manual", "hold_end"]
+FillSource = Literal[
+    "plan_entry",
+    "target",
+    "stop",
+    "manual",
+    "hold_end",
+    "rule_exit",
+]
 
 
 class Fill(BaseModel):
@@ -485,6 +651,24 @@ class LuckScore(BaseModel):
     random_mean_r: float | None
 
 
+class ReferenceScore(BaseModel):
+    """Swing skill measure: the setup's mechanical rule on the same bars."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    setup: PracticeSetup
+    rule: str
+    entry_price: float | None
+    exit_price: float | None
+    exit_time_s: int | None
+    exit_reason: str | None  # stop / rule_exit / hold_end / open
+    r: float | None  # in the rule's own 1R
+    r_unit: float | None
+    user_r_in_rule_units: float | None  # user's P&L / rule 1R (size 1.0 = 1.0)
+    diff_r: float | None  # user - rule, in rule 1R
+    resolved: bool
+
+
 class SessionScore(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
@@ -501,6 +685,7 @@ class SessionScore(BaseModel):
     live: LiveState
     plan_live: LiveState | None
     day_type: DayType
+    reference: ReferenceScore | None = None
     warnings: tuple[str, ...] = ()
     scored_at_utc: datetime
 
@@ -521,6 +706,11 @@ class PracticeSession(BaseModel):
     bars: tuple[tuple[int, float, float, float, float, float | None], ...] = ()
     # Decision-resolution bars (5/15 minute) for the live view only.
     live_bars: tuple[tuple[int, float, float, float, float, float | None], ...] = ()
+    # Swing: replay daily bars before D0 (MA history), times = session open.
+    history_bars: tuple[
+        tuple[int, float, float, float, float, float | None],
+        ...,
+    ] = ()
     integrity: tuple[IntegrityEvent, ...] = ()
     score: SessionScore | None = None
     finished_at_utc: datetime | None = None
@@ -554,6 +744,8 @@ class PracticeSessionView(BaseModel):
     style: PracticeStyle
     preset: StylePreset
     problem: PublicProblem
+    # Swing: until when the extension should reveal bars before finishing.
+    finish_until_s: int | None = None
     plan: TradePlan | None
     intents: tuple[Intent, ...]
     live: LiveState | None
@@ -570,6 +762,18 @@ class GroupStats(BaseModel):
     win_rate: float | None
     mean_r: float | None
     total_r: float
+
+
+class SetupStats(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    setup: str
+    overall: GroupStats
+    reference: GroupStats  # the setup rule on the same problems
+    mean_diff_vs_reference_r: float | None
+    luck_sessions: int
+    # Shown only from LUCK_MIN_SESSIONS sessions (single-trade luck is noise).
+    mean_luck_percentile: float | None
 
 
 class StyleStats(BaseModel):
@@ -599,6 +803,8 @@ class StyleStats(BaseModel):
     conclusion_held_rate: float | None
     entry_level_hit_rate: float | None
     mean_luck_percentile: float | None
+    by_exit_rule: dict[str, GroupStats] = Field(default_factory=dict)
+    by_setup: dict[str, SetupStats] = Field(default_factory=dict)
 
 
 class PracticeStats(BaseModel):
@@ -622,3 +828,7 @@ class BankSummary(BaseModel):
     first_day: date | None
     last_day: date | None
     played: int
+    by_setup: dict[str, int] = Field(default_factory=dict)
+
+
+PracticeProblem.model_rebuild()
