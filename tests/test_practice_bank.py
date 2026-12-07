@@ -70,7 +70,17 @@ def test_selection_by_size_not_direction() -> None:
     by_day = {candidate.bar.day: candidate for candidate in found}
     assert by_day[up_day.day].day_type is DayType.TREND_UP
     assert by_day[down_day.day].day_type is DayType.TREND_DOWN
-    assert by_day[up_day.day].next_close == pytest.approx(100.0)
+    assert [f.close for f in by_day[up_day.day].followups] == [100.0, 100.0]
+    assert [f.day for f in by_day[up_day.day].followups] == [bars[31].day, bars[32].day]
+
+
+def test_days_without_d1_d2_are_excluded() -> None:
+    bars = _flat_bars(date(2023, 1, 2), 40)
+    bars[-2] = DailyBar(bars[-2].day, 100, 108, 99, 107, 1000)  # only D1 follows
+    bars[-3] = DailyBar(bars[-3].day, 100, 108, 99, 107, 1000)  # D1 and D2 follow
+    found = {c.bar.day for c in find_candidates(STOCK, bars, earliest=date(2023, 1, 1))}
+    assert bars[-3].day in found
+    assert bars[-2].day not in found
 
 
 def test_irregular_kr_session_is_excluded() -> None:
@@ -143,11 +153,12 @@ def test_bank_roundtrip_and_public_view_hides_outcome(tmp_path: Path) -> None:
     loaded = file_bank.load()
     assert loaded.problems == bank.problems
     public = to_public(loaded.problems[0]).model_dump()
-    for hidden in ("day_type", "range_atr", "next_close_vs_open_pct", "atr20_pct"):
+    for hidden in ("day_type", "range_atr", "followups", "atr20_pct"):
         assert hidden not in public
     assert public["replay_start_ms"] == int(
-        loaded.problems[0].session_open_utc.timestamp() * 1000,
+        loaded.problems[0].windows[0].open_utc.timestamp() * 1000,
     )
+    assert len(public["windows"]) == 3
     summary = file_bank.summary(played=1)
     assert summary.total == 6
     assert summary.by_market == {"kr": 3, "us": 3}

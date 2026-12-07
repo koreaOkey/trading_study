@@ -17,7 +17,7 @@ Daily bars: Yahoo (unadjusted OHLC, split-adjusted) from 2022-08-01, cached in
 ATR20 ratio, day type and next-day close ratio are kept, so a different price
 basis than TradingView does not move the selection.
 
-Output: ~/.local/share/tradingview-fractal-replay-journal/practice/problem_bank.json
+Output: ~/.local/share/tradingview-fractal-replay-journal/practice/problem_bank_v2.json
 (atomic replace; outside the auto-synced data dir because it is regenerable).
 """
 
@@ -60,7 +60,7 @@ UNIVERSE = TTK / "out/theme_cache/universe.parquet"
 SECTOR_ETFS = TTK / "config/sector_etfs.yaml"
 CACHE = Path.home() / ".cache/tradingview-fractal-replay-journal/practice_daily.parquet"
 DEFAULT_OUT = Path(
-    "/home/lee/.local/share/tradingview-fractal-replay-journal/practice/problem_bank.json",
+    "/home/lee/.local/share/tradingview-fractal-replay-journal/practice/problem_bank_v2.json",
 )
 DOWNLOAD_START = "2022-08-01"
 
@@ -206,6 +206,8 @@ def main() -> int:
                 volume=None if pd.isna(row.volume) else row.volume,
             )
             for row in frame.itertuples()
+            # today's candle may still be forming: never a D0, D1 or D2
+            if date.fromisoformat(row.date) < latest
         ]
         candidates.extend(
             find_candidates(

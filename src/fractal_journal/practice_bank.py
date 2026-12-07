@@ -17,18 +17,21 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from fractal_journal.practice_models import (
+    BANK_SCHEMA_VERSION,
     BankSummary,
+    DailySummary,
     DayType,
     Market,
     MarketChoice,
     PracticeProblem,
     PublicProblem,
+    SessionWindow,
 )
 
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -41,6 +44,8 @@ DEFAULT_MIN_RANGE_ATR = 2.5
 DEFAULT_PER_DAY_CAP = 3
 # ETFs move less than single stocks; a separate cap keeps them in the bank.
 DEFAULT_ETF_PER_DAY_CAP = 1
+# One problem spans D0 (the big-move day) through D2: three trading days.
+FOLLOW_DAYS = 2
 
 # KR sessions that do not open at 09:00 (first trading day of the year and the
 # CSAT day open at 10:00). Excluded rather than special-cased.
@@ -102,7 +107,7 @@ class Candidate:
     range_atr: float
     excursion_atr: float
     day_type: DayType
-    next_close: float | None
+    followups: tuple[DailyBar, ...]
 
 
 def session_bounds(market: Market, day: date) -> tuple[datetime, datetime]:
@@ -202,8 +207,13 @@ def find_candidates(
         range_atr = (bar.high - bar.low) / atr
         if range_atr < min_range_atr:
             continue
+        followups = tuple(ordered[index + 1 : index + 1 + FOLLOW_DAYS])
+        # D1·D2 must exist (no still-open days) and be regular sessions.
+        if len(followups) < FOLLOW_DAYS or any(
+            is_irregular_session(instrument.market, follow.day) for follow in followups
+        ):
+            continue
         excursion = max(bar.high - bar.open, bar.open - bar.low) / atr
-        next_close = ordered[index + 1].close if index + 1 < len(ordered) else None
         found.append(
             Candidate(
                 instrument=instrument,
@@ -212,7 +222,7 @@ def find_candidates(
                 range_atr=range_atr,
                 excursion_atr=excursion,
                 day_type=classify_day(bar),
-                next_close=next_close,
+                followups=followups,
             ),
         )
     return found
@@ -243,31 +253,40 @@ def cap_per_day(
     return kept
 
 
+def window_for(market: Market, day: date) -> SessionWindow:
+    opening, closing = session_bounds(market, day)
+    return SessionWindow(day=day, open_utc=opening, close_utc=closing)
+
+
 def to_problem(candidate: Candidate) -> PracticeProblem:
     instrument = candidate.instrument
-    opening, closing = session_bounds(instrument.market, candidate.bar.day)
+    market = instrument.market
     code = instrument.tv_symbol.split(":")[-1]
-    next_pct = (
-        (candidate.next_close / candidate.bar.open - 1.0) * 100.0
-        if candidate.next_close is not None
-        else None
-    )
+    days = (candidate.bar.day, *(follow.day for follow in candidate.followups))
     return PracticeProblem(
-        problem_id=f"{instrument.market}-{code}-{candidate.bar.day.isoformat()}",
-        market=instrument.market,
+        problem_id=f"{market}-{code}-{candidate.bar.day.isoformat()}",
+        market=market,
         kind="etf" if instrument.kind == "etf" else "stock",
         tv_symbol=instrument.tv_symbol,
         yahoo_symbol=instrument.yahoo_symbol,
         name=instrument.name[:80],
         day=candidate.bar.day,
-        session_open_utc=opening,
-        session_close_utc=closing,
+        windows=tuple(window_for(market, day) for day in days),
         atr20_pct=round(candidate.atr20 / candidate.bar.open * 100.0, 6),
         range_atr=round(candidate.range_atr, 4),
         excursion_atr=round(candidate.excursion_atr, 4),
         day_type=candidate.day_type,
         daily_open=candidate.bar.open,
-        next_close_vs_open_pct=None if next_pct is None else round(next_pct, 6),
+        followups=tuple(
+            DailySummary(
+                day=follow.day,
+                open=follow.open,
+                high=follow.high,
+                low=follow.low,
+                close=follow.close,
+            )
+            for follow in candidate.followups
+        ),
     )
 
 
@@ -279,16 +298,15 @@ def to_public(problem: PracticeProblem) -> PublicProblem:
         tv_symbol=problem.tv_symbol,
         name=problem.name,
         day=problem.day,
-        session_open_utc=problem.session_open_utc,
-        session_close_utc=problem.session_close_utc,
-        replay_start_ms=int(problem.session_open_utc.timestamp() * 1000),
+        windows=problem.windows,
+        replay_start_ms=int(problem.windows[0].open_utc.timestamp() * 1000),
     )
 
 
 class ProblemBank(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    schema_version: str = "practice_bank.v1"
+    schema_version: Literal["practice_bank.v2"] = BANK_SCHEMA_VERSION
     generated_at_utc: str
     params: dict[str, float | int | str]
     problems: tuple[PracticeProblem, ...]

@@ -1,4 +1,8 @@
-"""State machine for practice sessions: issue → lock big picture → trade → finish.
+"""State machine for practice v2: issue → lock plan → trade D0..D2 → finish.
+
+The server is the only fill engine: the extension streams revealed 1-minute
+bars and user intents; every view re-simulates them (practice_engine), and the
+finish score re-simulates from scratch on the complete bar set.
 
 Integrity: any time anomaly (client-detected jump/rewind or a server check)
 is appended to ``session.integrity``; such sessions are marked skipped and are
@@ -13,100 +17,122 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from fractal_journal.practice_bank import FileProblemBank, pick_problem, to_public
+from fractal_journal.practice_engine import (
+    SimulationInput,
+    hold_end_seconds,
+    simulate,
+)
 from fractal_journal.practice_models import (
-    ActionCreate,
+    ALLOW_PARTIAL_EXIT,
+    ALLOW_WATCH_PLAN,
+    Alignment,
     BankSummary,
-    BigPicture,
-    BigPictureCreate,
-    FinishCreate,
+    BarsUpload,
     GroupStats,
     IntegrityEvent,
     IntegrityEventCreate,
+    Intent,
+    IntentCreate,
+    LiveState,
     MarketChoice,
-    OpenPosition,
-    PracticeAction,
+    PlanCreate,
+    PlanSide,
     PracticeSession,
     PracticeSessionView,
     PracticeStats,
     ReplayBar,
     SessionPhase,
-    TradeScore,
+    SessionScore,
+    TradePlan,
+    alignment_of,
 )
-from fractal_journal.practice_scoring import bars_from_rows, score_session
-from fractal_journal.practice_store import FilePracticeStore
+from fractal_journal.practice_scoring import (
+    merge_bars,
+    score_session,
+    to_rows,
+    window_index,
+)
+from fractal_journal.practice_store import FilePracticeStore, LegacySessionError
 
-# The replay cursor sits on the previous session's last bar at lock time;
-# anything past the open by more than this means the day was already revealed.
+# The replay cursor sits one second before the open after selectDate (12/5
+# record: 13:29:59Z for a 13:30Z open); past open + 60 s means D0 was revealed.
 LOCK_GRACE_SECONDS = 60
-MIN_FINISH_BARS = 10
+MIN_FINISH_D0_BARS = 10
 
 
 class PracticeErrorCode(StrEnum):
     NO_PROBLEM = "no_problem_available"
-    ALREADY_LOCKED = "big_picture_already_locked"
-    NOT_LOCKED = "big_picture_not_locked"
+    ALREADY_LOCKED = "plan_already_locked"
+    NOT_LOCKED = "plan_not_locked"
     NOT_TRADING = "not_trading"
     FINISHED = "session_finished"
+    LEGACY = "legacy_session_v1"
+    WATCH_DISABLED = "watch_plan_disabled"
     BAR_REQUIRED = "replay_bar_required"
     BAR_OUTSIDE = "bar_outside_session"
-    POSITION_OPEN = "position_already_open"
-    NO_POSITION = "no_open_position"
-    SIDE_STOP_REQUIRED = "side_and_stop_required"
+    AFTER_HOLD = "after_hold_end"
+    FRACTION_REQUIRED = "fraction_required"
+    STOP_REQUIRED = "stop_required"
     STOP_WRONG_SIDE = "stop_on_wrong_side"
-    TARGET_WRONG_SIDE = "target_on_wrong_side"
+    ORDER_NOT_PENDING = "order_not_pending"
+    PARTIAL_EXIT_DISABLED = "partial_exit_disabled"
     INSUFFICIENT_BARS = "insufficient_bars"
 
 
-_STATUS: dict[PracticeErrorCode, int] = {
-    PracticeErrorCode.BAR_REQUIRED: 422,
-    PracticeErrorCode.BAR_OUTSIDE: 422,
-    PracticeErrorCode.SIDE_STOP_REQUIRED: 422,
-    PracticeErrorCode.STOP_WRONG_SIDE: 422,
-    PracticeErrorCode.TARGET_WRONG_SIDE: 422,
-    PracticeErrorCode.INSUFFICIENT_BARS: 422,
-}
+_STATUS_422 = frozenset(
+    {
+        PracticeErrorCode.WATCH_DISABLED,
+        PracticeErrorCode.BAR_REQUIRED,
+        PracticeErrorCode.BAR_OUTSIDE,
+        PracticeErrorCode.AFTER_HOLD,
+        PracticeErrorCode.FRACTION_REQUIRED,
+        PracticeErrorCode.STOP_REQUIRED,
+        PracticeErrorCode.STOP_WRONG_SIDE,
+        PracticeErrorCode.PARTIAL_EXIT_DISABLED,
+        PracticeErrorCode.INSUFFICIENT_BARS,
+    },
+)
 
 
 class PracticeError(Exception):
     def __init__(self, code: PracticeErrorCode) -> None:
         super().__init__(code.value)
         self.code: str = code.value
-        self.status: int = _STATUS.get(code, 409)
+        self.status: int = (
+            410
+            if code is PracticeErrorCode.LEGACY
+            else 422
+            if code in _STATUS_422
+            else 409
+        )
 
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def open_position(actions: Iterable[PracticeAction]) -> OpenPosition | None:
-    current: OpenPosition | None = None
-    for action in sorted(actions, key=lambda item: item.seq):
-        if (
-            action.kind == "enter"
-            and action.side is not None
-            and action.stop is not None
-        ):
-            current = OpenPosition(
-                side=action.side,
-                entry_bar_time_s=action.bar_time_s,
-                client_price=action.client_price,
-                stop=action.stop,
-                target=action.target,
-            )
-        elif action.kind == "exit":
-            current = None
-    return current
+def session_bars(session: PracticeSession) -> tuple[ReplayBar, ...]:
+    return merge_bars(session.bars, (), session.problem.windows)
 
 
-def _group(trades: list[TradeScore]) -> GroupStats:
-    if not trades:
-        return GroupStats(trades=0, win_rate=None, mean_r=None, total_r=0.0)
-    total = sum(trade.r_multiple for trade in trades)
-    wins = sum(1 for trade in trades if trade.r_multiple > 0)
+def live_state(session: PracticeSession) -> LiveState | None:
+    if session.plan is None:
+        return None
+    hold_end = hold_end_seconds(session.problem.windows, session.plan.hold)
+    return simulate(
+        SimulationInput(session.plan, session.intents, session_bars(session), hold_end),
+    ).live
+
+
+# ── statistics ─────────────────────────────────────────────────────────
+def _group(values: list[float]) -> GroupStats:
+    if not values:
+        return GroupStats(sessions=0, win_rate=None, mean_r=None, total_r=0.0)
+    total = sum(values)
     return GroupStats(
-        trades=len(trades),
-        win_rate=round(wins / len(trades), 4),
-        mean_r=round(total / len(trades), 4),
+        sessions=len(values),
+        win_rate=round(sum(1 for value in values if value > 0) / len(values), 4),
+        mean_r=round(total / len(values), 4),
         total_r=round(total, 4),
     )
 
@@ -115,74 +141,136 @@ def _rate(values: list[bool]) -> float | None:
     return round(sum(values) / len(values), 4) if values else None
 
 
-def _groups(buckets: dict[str, list[TradeScore]]) -> dict[str, GroupStats]:
+def _groups(buckets: dict[str, list[float]]) -> dict[str, GroupStats]:
     return {key: _group(value) for key, value in sorted(buckets.items())}
 
 
-def compute_stats(sessions: Iterable[PracticeSession]) -> PracticeStats:
-    finished = [s for s in sessions if s.phase is SessionPhase.FINISHED]
-    trades: list[TradeScore] = []
-    by_tag: dict[str, list[TradeScore]] = defaultdict(list)
-    by_market: dict[str, list[TradeScore]] = defaultdict(list)
-    by_day_type: dict[str, list[TradeScore]] = defaultdict(list)
-    day_calls: list[bool] = []
-    next_calls: list[bool] = []
-    level_hits: list[bool] = []
-    for session in finished:
-        score = session.score
-        if session.skipped or score is None:
-            continue
-        for trade in score.trades:
-            trades.append(trade)
-            for tag in trade.tags or ("(태그 없음)",):
-                by_tag[tag].append(trade)
-            by_market[session.problem.market].append(trade)
-            by_day_type[score.day_type.value].append(trade)
+class _Collector:
+    def __init__(self) -> None:
+        self.actual: list[float] = []
+        self.plan: list[float] = []
+        self.buckets: dict[str, dict[str, list[float]]] = defaultdict(
+            lambda: defaultdict(list),
+        )
+        self.d0: list[bool] = []
+        self.held: list[bool] = []
+        self.levels: list[bool] = []
+        self.luck: list[float] = []
+
+    def add(self, session: PracticeSession, score: SessionScore) -> None:
         big = score.big_picture
-        if big is None:
-            continue
-        if big.day.correct is not None:
-            day_calls.append(big.day.correct)
-        if big.next_day.correct is not None:
-            next_calls.append(big.next_day.correct)
-        level_hits.extend(
+        if big.d0.correct is not None:
+            self.d0.append(big.d0.correct)
+        if big.three_day_held is not None:
+            self.held.append(big.three_day_held)
+        self.levels.extend(
             level.outcome == "held"
-            for level in big.levels
+            for level in score.entry_levels
             if level.outcome != "untouched"
         )
-    lucks = [t.luck_percentile for t in trades if t.luck_percentile is not None]
+        if score.execution.plan_r is not None:
+            self.plan.append(score.execution.plan_r)
+        r = score.execution.actual_r
+        if r is None or not score.execution.traded:
+            return
+        self.actual.append(r)
+        execution = score.execution
+        plan = session.plan
+        alignment = plan.alignment.value if plan is not None else Alignment.NA.value
+        self.buckets["alignment"][alignment].append(r)
+        self.buckets["hold"]["overnight" if execution.overnight else "same_day"].append(
+            r
+        )
+        self.buckets["hold_sessions"][str(execution.hold_sessions)].append(r)
+        self.buckets["adherence"][
+            "adherent" if execution.adherent else "deviated"
+        ].append(r)
+        self.buckets["market"][session.problem.market].append(r)
+        self.buckets["day_type"][score.day_type.value].append(r)
+        tags = set(plan.tags if plan is not None else ())
+        tags.update(tag for intent in session.intents for tag in intent.tags)
+        for tag in sorted(tags) or ["(태그 없음)"]:
+            self.buckets["tag"][tag].append(r)
+        if score.luck is not None and score.luck.actual_percentile is not None:
+            self.luck.append(score.luck.actual_percentile)
+
+
+def compute_stats(
+    sessions: Iterable[PracticeSession],
+    legacy_count: int = 0,
+) -> PracticeStats:
+    finished = [s for s in sessions if s.phase is SessionPhase.FINISHED]
+    collector = _Collector()
+    watch = 0
+    for session in finished:
+        if session.skipped or session.score is None:
+            continue
+        if session.plan is not None and session.plan.side is PlanSide.WATCH:
+            watch += 1
+        collector.add(session, session.score)
+    b = collector.buckets
     return PracticeStats(
         sessions_finished=len(finished),
         sessions_skipped=sum(1 for session in finished if session.skipped),
-        overall=_group(trades),
-        aligned=_group([t for t in trades if t.aligned_with_bias is True]),
-        counter=_group([t for t in trades if t.aligned_with_bias is False]),
-        no_bias=_group([t for t in trades if t.aligned_with_bias is None]),
-        by_tag=_groups(by_tag),
-        by_market=_groups(by_market),
-        by_day_type=_groups(by_day_type),
-        big_picture_day_accuracy=_rate(day_calls),
-        big_picture_next_day_accuracy=_rate(next_calls),
-        level_hit_rate=_rate(level_hits),
-        mean_luck_percentile=round(sum(lucks) / len(lucks), 2) if lucks else None,
+        sessions_watch=watch,
+        legacy_v1_sessions=legacy_count,
+        overall=_group(collector.actual),
+        plan_overall=_group(collector.plan),
+        aligned=_group(b["alignment"]["aligned"]),
+        counter=_group(b["alignment"]["counter"]),
+        no_alignment=_group(b["alignment"]["na"]),
+        same_day=_group(b["hold"]["same_day"]),
+        overnight=_group(b["hold"]["overnight"]),
+        by_hold_sessions=_groups(b["hold_sessions"]),
+        adherent=_group(b["adherence"]["adherent"]),
+        deviated=_group(b["adherence"]["deviated"]),
+        by_tag=_groups(b["tag"]),
+        by_market=_groups(b["market"]),
+        by_day_type=_groups(b["day_type"]),
+        d0_accuracy=_rate(collector.d0),
+        three_day_held_rate=_rate(collector.held),
+        entry_level_hit_rate=_rate(collector.levels),
+        mean_luck_percentile=(
+            round(sum(collector.luck) / len(collector.luck), 2)
+            if collector.luck
+            else None
+        ),
     )
 
 
-def _validate_entry(payload: ActionCreate, bar: ReplayBar) -> None:
-    if payload.side is None or payload.stop is None:
-        raise PracticeError(PracticeErrorCode.SIDE_STOP_REQUIRED)
-    sign = 1.0 if payload.side == "long" else -1.0
-    if (bar.close - payload.stop) * sign <= 0:
-        raise PracticeError(PracticeErrorCode.STOP_WRONG_SIDE)
-    if payload.target is not None and (payload.target - bar.close) * sign <= 0:
-        raise PracticeError(PracticeErrorCode.TARGET_WRONG_SIDE)
-
-
-def _session_bounds(session: PracticeSession) -> tuple[int, int]:
-    return (
-        int(session.problem.session_open_utc.timestamp()),
-        int(session.problem.session_close_utc.timestamp()),
-    )
+# ── intent validation ──────────────────────────────────────────────────
+def _validate_intent(payload: IntentCreate, live: LiveState, plan: TradePlan) -> None:
+    bar = payload.replay.bar
+    assert bar is not None  # noqa: S101 — checked by the caller
+    if payload.kind in ("buy", "sell"):
+        if payload.fraction is None:
+            raise PracticeError(PracticeErrorCode.FRACTION_REQUIRED)
+        position = live.position_units
+        reducing = position != 0 and (position > 0) != (payload.kind == "buy")
+        if not reducing and live.stop is None:
+            raise PracticeError(PracticeErrorCode.STOP_REQUIRED)
+        if reducing and not ALLOW_PARTIAL_EXIT and payload.fraction < abs(position):
+            raise PracticeError(PracticeErrorCode.PARTIAL_EXIT_DISABLED)
+    elif payload.kind == "cancel":
+        if payload.order_id not in {order.order_id for order in live.pending}:
+            raise PracticeError(PracticeErrorCode.ORDER_NOT_PENDING)
+    elif payload.kind == "move_stop":
+        if payload.stop is None:
+            raise PracticeError(PracticeErrorCode.STOP_REQUIRED)
+        position = live.position_units
+        direction = (
+            (1.0 if position > 0 else -1.0)
+            if position != 0
+            else (
+                1.0
+                if plan.side is PlanSide.LONG
+                else -1.0
+                if plan.side is PlanSide.SHORT
+                else 0.0
+            )
+        )
+        if direction and (bar.close - payload.stop) * direction <= 0:
+            raise PracticeError(PracticeErrorCode.STOP_WRONG_SIDE)
 
 
 class PracticeService:
@@ -203,13 +291,16 @@ class PracticeService:
     def view(session: PracticeSession) -> PracticeSessionView:
         finished = session.phase is SessionPhase.FINISHED
         return PracticeSessionView(
+            schema_version=session.schema_version,
             session_id=session.session_id,
             evidence_origin=session.evidence_origin,
             phase=session.phase,
             problem=to_public(session.problem),
-            big_picture=session.big_picture,
-            actions=session.actions,
-            open_position=open_position(session.actions),
+            plan=session.plan,
+            intents=session.intents,
+            live=session.score.live
+            if session.score is not None
+            else live_state(session),
             integrity=session.integrity,
             skipped=session.skipped,
             score=session.score,
@@ -217,18 +308,20 @@ class PracticeService:
         )
 
     def bank_summary(self) -> BankSummary:
-        played = {session.problem.problem_id for session in self._store.list_all()}
-        return self._bank.summary(len(played))
+        return self._bank.summary(len(self._store.played_problem_ids()))
 
     def stats(self) -> PracticeStats:
-        return compute_stats(self._store.list_all())
+        return compute_stats(self._store.list_all(), len(self._store.list_legacy()))
 
     def get(self, session_id: str) -> PracticeSession:
-        return self._store.get(session_id)
+        try:
+            return self._store.get(session_id)
+        except LegacySessionError as exc:
+            raise PracticeError(PracticeErrorCode.LEGACY) from exc
 
     def create_session(self, market: MarketChoice) -> PracticeSession:
         bank = self._bank.load()
-        played = frozenset(s.problem.problem_id for s in self._store.list_all())
+        played = self._store.played_problem_ids()
         problem = pick_problem(bank.problems, market, played, self._rng)
         if problem is None:
             raise PracticeError(PracticeErrorCode.NO_PROBLEM)
@@ -254,15 +347,13 @@ class PracticeService:
             recorded_at_utc=self._clock(),
         )
 
-    def lock_big_picture(
-        self,
-        session_id: str,
-        payload: BigPictureCreate,
-    ) -> PracticeSession:
-        session = self._store.get(session_id)
+    def lock_plan(self, session_id: str, payload: PlanCreate) -> PracticeSession:
+        session = self.get(session_id)
         if session.phase is not SessionPhase.ISSUED:
             raise PracticeError(PracticeErrorCode.ALREADY_LOCKED)
-        open_s, _ = _session_bounds(session)
+        if payload.side is PlanSide.WATCH and not ALLOW_WATCH_PLAN:
+            raise PracticeError(PracticeErrorCode.WATCH_DISABLED)
+        open_s = int(session.problem.windows[0].open_utc.timestamp())
         events = list(session.integrity)
         replay_time = payload.replay.replay_time_s
         if replay_time > open_s + LOCK_GRACE_SECONDS:
@@ -273,10 +364,16 @@ class PracticeService:
                     replay_time,
                 ),
             )
-        big_picture = BigPicture(
+        plan = TradePlan(
             trend=payload.trend,
-            expectation=payload.expectation,
-            key_levels=payload.key_levels,
+            today=payload.today,
+            alignment=alignment_of(payload.trend, payload.today),
+            side=payload.side,
+            entries=payload.entries,
+            stop=payload.stop,
+            targets=payload.targets,
+            hold=payload.hold,
+            tags=tuple(tag.strip()[:40] for tag in payload.tags if tag.strip()),
             scenario=payload.scenario.strip(),
             replay_time_s=replay_time,
             locked_at_utc=self._clock(),
@@ -284,60 +381,71 @@ class PracticeService:
         return self._store.save(
             session.model_copy(
                 update={
-                    "big_picture": big_picture,
+                    "plan": plan,
                     "phase": SessionPhase.TRADING,
                     "integrity": tuple(events),
                 },
             ),
         )
 
-    def add_action(self, session_id: str, payload: ActionCreate) -> PracticeSession:
-        session = self._store.get(session_id)
-        if session.phase is not SessionPhase.TRADING:
-            raise PracticeError(PracticeErrorCode.NOT_TRADING)
+    def _require_trading(self, session_id: str) -> tuple[PracticeSession, TradePlan]:
+        session = self.get(session_id)
+        if session.phase is not SessionPhase.TRADING or session.plan is None:
+            raise PracticeError(
+                PracticeErrorCode.FINISHED
+                if session.phase is SessionPhase.FINISHED
+                else PracticeErrorCode.NOT_TRADING,
+            )
+        return session, session.plan
+
+    def add_bars(self, session_id: str, payload: BarsUpload) -> PracticeSession:
+        session, _ = self._require_trading(session_id)
+        merged = merge_bars(session.bars, payload.bars, session.problem.windows)
+        return self._store.save(session.model_copy(update={"bars": to_rows(merged)}))
+
+    def add_intent(self, session_id: str, payload: IntentCreate) -> PracticeSession:
+        session, plan = self._require_trading(session_id)
         bar = payload.replay.bar
         if bar is None:
             raise PracticeError(PracticeErrorCode.BAR_REQUIRED)
-        open_s, close_s = _session_bounds(session)
-        if not open_s <= bar.time_s <= close_s:
+        windows = session.problem.windows
+        if window_index(windows, bar.time_s) is None:
             raise PracticeError(PracticeErrorCode.BAR_OUTSIDE)
-        position = open_position(session.actions)
-        if payload.kind == "enter":
-            if position is not None:
-                raise PracticeError(PracticeErrorCode.POSITION_OPEN)
-            _validate_entry(payload, bar)
-        elif position is None:
-            raise PracticeError(PracticeErrorCode.NO_POSITION)
-
+        if bar.time_s > hold_end_seconds(windows, plan.hold):
+            raise PracticeError(PracticeErrorCode.AFTER_HOLD)
+        row = (bar.time_s, bar.open, bar.high, bar.low, bar.close, bar.volume)
+        merged = to_rows(merge_bars(session.bars, (row,), windows))
+        with_bar = session.model_copy(update={"bars": merged})
+        live = live_state(with_bar)
+        assert live is not None  # noqa: S101 — plan is locked
+        _validate_intent(payload, live, plan)
         events = list(session.integrity)
-        last_bar = max((a.bar_time_s for a in session.actions), default=None)
+        last_bar = max((i.bar_time_s for i in session.intents), default=None)
         if last_bar is not None and bar.time_s < last_bar:
             events.append(
                 self._server_event(
                     "time_went_backwards",
-                    f"bar {bar.time_s} < previous action bar {last_bar}",
+                    f"bar {bar.time_s} < previous intent bar {last_bar}",
                     payload.replay.replay_time_s,
                 ),
             )
-        entering = payload.kind == "enter"
-        action = PracticeAction(
-            seq=len(session.actions),
+        intent = Intent(
+            seq=len(session.intents),
             kind=payload.kind,
-            side=payload.side if entering else None,
-            stop=payload.stop if entering else None,
-            target=payload.target if entering else None,
+            fraction=payload.fraction,
+            order_id=payload.order_id,
+            stop=payload.stop,
             tags=tuple(tag.strip()[:40] for tag in payload.tags if tag.strip()),
             note=payload.note.strip(),
-            exit_reason=None if entering else (payload.exit_reason or "manual"),
             replay_time_s=payload.replay.replay_time_s,
             bar_time_s=bar.time_s,
             client_price=bar.close,
             recorded_at_utc=self._clock(),
         )
         return self._store.save(
-            session.model_copy(
+            with_bar.model_copy(
                 update={
-                    "actions": (*session.actions, action),
+                    "intents": (*session.intents, intent),
                     "integrity": tuple(events),
                 },
             ),
@@ -348,7 +456,7 @@ class PracticeService:
         session_id: str,
         payload: IntegrityEventCreate,
     ) -> PracticeSession:
-        session = self._store.get(session_id)
+        session = self.get(session_id)
         if session.phase is SessionPhase.FINISHED:
             raise PracticeError(PracticeErrorCode.FINISHED)
         event = IntegrityEvent(
@@ -362,31 +470,33 @@ class PracticeService:
             session.model_copy(update={"integrity": (*session.integrity, event)}),
         )
 
-    def finish(self, session_id: str, payload: FinishCreate) -> PracticeSession:
-        session = self._store.get(session_id)
+    def finish(self, session_id: str, payload: BarsUpload) -> PracticeSession:
+        session = self.get(session_id)
         if session.phase is SessionPhase.ISSUED:
             raise PracticeError(PracticeErrorCode.NOT_LOCKED)
         if session.phase is SessionPhase.FINISHED:
             raise PracticeError(PracticeErrorCode.FINISHED)
-        open_s, close_s = _session_bounds(session)
-        bars = bars_from_rows(payload.bars, open_s, close_s)
-        if len(bars) < MIN_FINISH_BARS:
+        windows = session.problem.windows
+        bars = merge_bars(session.bars, payload.bars, windows)
+        d0 = [b for b in bars if window_index(windows, b.time_s) == 0]
+        if len(d0) < MIN_FINISH_D0_BARS:
             raise PracticeError(PracticeErrorCode.INSUFFICIENT_BARS)
         events = list(session.integrity)
-        bar_times = {bar.time_s for bar in bars}
-        missing = [a.seq for a in session.actions if a.bar_time_s not in bar_times]
+        times = {bar.time_s for bar in bars}
+        missing = [i.seq for i in session.intents if i.bar_time_s not in times]
         if missing:
             events.append(
                 self._server_event(
                     "action_bar_missing",
-                    f"action seq {missing[:5]} not in uploaded bars",
+                    f"intent seq {missing[:5]} not in uploaded bars",
                     None,
                 ),
             )
         now = self._clock()
-        score = score_session(session, bars, now)
+        with_bars = session.model_copy(update={"bars": to_rows(bars)})
+        score = score_session(with_bars, bars, now)
         return self._store.save(
-            session.model_copy(
+            with_bars.model_copy(
                 update={
                     "phase": SessionPhase.FINISHED,
                     "score": score,

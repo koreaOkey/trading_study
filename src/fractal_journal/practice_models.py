@@ -1,23 +1,34 @@
-"""Data models for the multi-timeframe replay trading practice mode.
+"""Data models for replay trading practice v2 (plan → scaled fills, D0..D2).
 
 Practice sessions are stored apart from captures.jsonl (see practice_store) and
 carry ``evidence_origin = "practice_replay"`` so they can never be mistaken for
 live-forward journal decisions by trading-ta-knowledge's bridge_journal.
+v1 session files (``practice_session.v1``) stay on disk untouched and are only
+counted/listed as legacy records.
 """
 
 from datetime import date, datetime
 from enum import StrEnum
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PRACTICE_EVIDENCE_ORIGIN = "practice_replay"
-PRACTICE_SCHEMA_VERSION = "practice_session.v1"
-PRACTICE_SCORE_VERSION = "practice_score.v1"
+PRACTICE_SCHEMA_VERSION = "practice_session.v2"
+LEGACY_SCHEMA_V1 = "practice_session.v1"
+PRACTICE_SCORE_VERSION = "practice_score.v2"
+BANK_SCHEMA_VERSION = "practice_bank.v2"
+
+# Defaults chosen on the user's behalf (12/7); kept as constants so they can be
+# flipped before deployment without touching the engine.
+LIMIT_ENTRIES_AUTO_FILL = True
+ALLOW_PARTIAL_EXIT = True
+ALLOW_WATCH_PLAN = True
+WEIGHT_TOLERANCE = 0.5
+MAX_POSITION_UNITS = 2.0
 
 Market = Literal["kr", "us"]
 MarketChoice = Literal["any", "kr", "us"]
-TradeSide = Literal["long", "short"]
 
 
 class DayType(StrEnum):
@@ -36,10 +47,29 @@ class TrendView(StrEnum):
     RANGE = "range"
 
 
-class Expectation(StrEnum):
-    CONTINUATION = "continuation"
-    REVERSAL = "reversal"
+class TodayView(StrEnum):
+    """Prediction for D0 close vs D0 open (not 'reversal of the trend')."""
+
+    UP = "up"
+    DOWN = "down"
     RANGE = "range"
+
+
+class PlanSide(StrEnum):
+    LONG = "long"
+    SHORT = "short"
+    WATCH = "watch"
+
+
+class HoldLimit(StrEnum):
+    SAME_DAY = "same_day"
+    THREE_DAYS = "three_days"
+
+
+class Alignment(StrEnum):
+    ALIGNED = "aligned"
+    COUNTER = "counter"
+    NA = "na"
 
 
 class SessionPhase(StrEnum):
@@ -48,8 +78,26 @@ class SessionPhase(StrEnum):
     FINISHED = "finished"
 
 
+class SessionWindow(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    day: date
+    open_utc: datetime
+    close_utc: datetime
+
+
+class DailySummary(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    day: date
+    open: float = Field(gt=0)
+    high: float = Field(gt=0)
+    low: float = Field(gt=0)
+    close: float = Field(gt=0)
+
+
 class PracticeProblem(BaseModel):
-    """One bank entry: a symbol x day whose intraday move was large vs ATR20."""
+    """One bank entry: D0 = big intraday move vs ATR20, plus D1·D2 windows."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
@@ -60,16 +108,14 @@ class PracticeProblem(BaseModel):
     yahoo_symbol: str = Field(min_length=1, max_length=32)
     name: str = Field(default="", max_length=80)
     day: date
-    session_open_utc: datetime
-    session_close_utc: datetime
-    # Hidden (server-only) daily context; prices are Yahoo's and are only used
-    # as ratios so a different adjustment basis than TradingView does not matter.
+    windows: tuple[SessionWindow, ...] = Field(min_length=3, max_length=3)
+    # Hidden (server-only) daily context; Yahoo prices used only as ratios.
     atr20_pct: float = Field(gt=0)
     range_atr: float = Field(ge=0)
     excursion_atr: float = Field(ge=0)
     day_type: DayType
     daily_open: float = Field(gt=0)
-    next_close_vs_open_pct: float | None = None
+    followups: tuple[DailySummary, ...] = Field(min_length=2, max_length=2)
 
 
 class PublicProblem(BaseModel):
@@ -83,8 +129,7 @@ class PublicProblem(BaseModel):
     tv_symbol: str
     name: str
     day: date
-    session_open_utc: datetime
-    session_close_utc: datetime
+    windows: tuple[SessionWindow, ...]
     replay_start_ms: int
 
 
@@ -109,62 +154,123 @@ class ReplaySnapshot(BaseModel):
     bar: ReplayBar | None = None
 
 
-class KeyLevel(BaseModel):
+class PlanLevel(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
     price: float = Field(gt=0)
-    label: str = Field(default="", max_length=40)
+    weight: float = Field(gt=0, le=100)
 
 
-class BigPictureCreate(BaseModel):
+def alignment_of(trend: TrendView, today: TodayView) -> Alignment:
+    if trend is TrendView.RANGE or today is TodayView.RANGE:
+        return Alignment.NA
+    same = (trend is TrendView.UP) == (today is TodayView.UP)
+    return Alignment.ALIGNED if same else Alignment.COUNTER
+
+
+class PlanCreate(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
     trend: TrendView
-    expectation: Expectation
-    key_levels: tuple[KeyLevel, ...] = Field(min_length=1, max_length=3)
+    today: TodayView
+    side: PlanSide
+    entries: tuple[PlanLevel, ...] = Field(default=(), max_length=3)
+    stop: float | None = Field(default=None, gt=0)
+    targets: tuple[PlanLevel, ...] = Field(default=(), max_length=2)
+    hold: HoldLimit = HoldLimit.THREE_DAYS
+    tags: tuple[str, ...] = Field(default=(), max_length=12)
     scenario: str = Field(default="", max_length=300)
     replay: ReplaySnapshot
 
+    @model_validator(mode="after")
+    def _check_plan(self) -> Self:
+        if self.side is PlanSide.WATCH:
+            if self.entries or self.targets or self.stop is not None:
+                message = "watch_plan_has_orders"
+                raise ValueError(message)
+            return self
+        if not self.entries or self.stop is None:
+            message = "entries_and_stop_required"
+            raise ValueError(message)
+        if abs(sum(level.weight for level in self.entries) - 100) > WEIGHT_TOLERANCE:
+            message = "entry_weights_must_sum_100"
+            raise ValueError(message)
+        if sum(level.weight for level in self.targets) > 100 + WEIGHT_TOLERANCE:
+            message = "target_weights_over_100"
+            raise ValueError(message)
+        sign = 1.0 if self.side is PlanSide.LONG else -1.0
+        if any((level.price - self.stop) * sign <= 0 for level in self.entries):
+            message = "stop_on_wrong_side"
+            raise ValueError(message)
+        worst_entry = (
+            max(level.price for level in self.entries)
+            if sign > 0
+            else min(level.price for level in self.entries)
+        )
+        if any((level.price - worst_entry) * sign <= 0 for level in self.targets):
+            message = "target_on_wrong_side"
+            raise ValueError(message)
+        return self
 
-class BigPicture(BaseModel):
+
+class TradePlan(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
     trend: TrendView
-    expectation: Expectation
-    key_levels: tuple[KeyLevel, ...]
+    today: TodayView
+    alignment: Alignment
+    side: PlanSide
+    entries: tuple[PlanLevel, ...]
+    stop: float | None
+    targets: tuple[PlanLevel, ...]
+    hold: HoldLimit
+    tags: tuple[str, ...]
     scenario: str
     replay_time_s: int
     locked_at_utc: datetime
 
 
-class ActionCreate(BaseModel):
+IntentKind = Literal["buy", "sell", "cancel", "move_stop"]
+
+
+class IntentCreate(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    kind: Literal["enter", "exit"]
-    side: TradeSide | None = None
+    kind: IntentKind
+    # Units of the planned full size: 1.0 = 100 %.
+    fraction: float | None = Field(default=None, gt=0, le=MAX_POSITION_UNITS)
+    order_id: str | None = Field(default=None, max_length=16)
     stop: float | None = Field(default=None, gt=0)
-    target: float | None = Field(default=None, gt=0)
     tags: tuple[str, ...] = Field(default=(), max_length=12)
     note: str = Field(default="", max_length=300)
-    exit_reason: Literal["manual", "stop", "target", "session_end"] | None = None
     replay: ReplaySnapshot
 
 
-class PracticeAction(BaseModel):
+class Intent(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
     seq: int = Field(ge=0)
-    kind: Literal["enter", "exit"]
-    side: TradeSide | None = None
+    kind: IntentKind
+    fraction: float | None = None
+    order_id: str | None = None
     stop: float | None = None
-    target: float | None = None
     tags: tuple[str, ...] = ()
     note: str = ""
-    exit_reason: Literal["manual", "stop", "target", "session_end"] | None = None
     replay_time_s: int
     bar_time_s: int
     client_price: float
     recorded_at_utc: datetime
+
+
+class BarsUpload(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    # [time_s, open, high, low, close, volume|None] 1-minute bars revealed by
+    # TradingView replay (D0..D2 regular sessions; others are dropped).
+    bars: tuple[tuple[float, float, float, float, float, float | None], ...] = Field(
+        min_length=0,
+        max_length=5_000,
+    )
 
 
 class IntegrityEventCreate(BaseModel):
@@ -191,17 +297,60 @@ class IntegrityEvent(BaseModel):
     recorded_at_utc: datetime
 
 
-class FinishCreate(BaseModel):
+# ── simulation view ────────────────────────────────────────────────────
+FillSource = Literal["plan_entry", "target", "stop", "manual", "hold_end"]
+
+
+class Fill(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    # [time_s, open, high, low, close, volume|None] — the day's 1-minute bars
-    # as revealed by TradingView replay.
-    bars: tuple[tuple[float, float, float, float, float, float | None], ...] = Field(
-        min_length=1,
-        max_length=2_000,
-    )
+    time_s: int
+    price: float
+    units: float  # signed: + buy, - sell
+    source: FillSource
+    order_id: str | None = None
+    gap: bool = False
 
 
+class PendingOrder(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    order_id: str
+    kind: Literal["entry", "target"]
+    price: float
+    units: float  # signed
+    weight: float
+
+
+class StopMove(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    time_s: int
+    old: float | None
+    new: float
+    change: Literal["widened", "tightened", "set"]
+
+
+class LiveState(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    bar_count: int
+    last_bar_time_s: int | None
+    last_close: float | None
+    position_units: float
+    average_price: float | None
+    stop: float | None
+    pending: tuple[PendingOrder, ...]
+    fills: tuple[Fill, ...]
+    stop_moves: tuple[StopMove, ...]
+    r_unit: float | None
+    realized_r: float | None
+    unrealized_r: float | None
+    hold_end_s: int
+    hold_ended: bool
+
+
+# ── scores ─────────────────────────────────────────────────────────────
 class LevelOutcome(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
@@ -214,7 +363,7 @@ class LevelOutcome(BaseModel):
 class DirectionCall(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    predicted: Literal["up", "down", "range", "none"]
+    predicted: Literal["up", "down", "range"]
     actual_move_atr: float | None
     correct: bool | None
 
@@ -222,48 +371,51 @@ class DirectionCall(BaseModel):
 class BigPictureScore(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    bias: Literal["up", "down", "range", "none"]
+    trend: TrendView
+    today: TodayView
+    alignment: Alignment
     atr_price: float
-    day: DirectionCall
-    next_day: DirectionCall
-    levels: tuple[LevelOutcome, ...]
-    level_hit_rate: float | None
+    d0: DirectionCall
+    d1: DirectionCall
+    d2: DirectionCall
+    three_day_held: bool | None
 
 
-class TradeScore(BaseModel):
+class SplitScore(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    index: int
-    side: TradeSide
-    tags: tuple[str, ...]
-    entry_time_s: int
-    entry_price: float
-    stop: float
-    target: float | None
-    risk: float
-    exit_time_s: int
-    exit_price: float
-    exit_reason: Literal["manual", "stop", "target", "session_end"]
-    r_multiple: float
-    holding_bars: int
-    mfe_r: float
-    mae_r: float
-    entry_location: float | None
-    exit_efficiency: float | None
-    post_exit_continued_r: float | None
-    post_exit_reversed_r: float | None
-    post_exit_label: Literal["continued", "reversed", "flat"] | None
-    aligned_with_bias: bool | None
-    luck_percentile: float | None
-    luck_samples: int
-    warnings: tuple[str, ...] = ()
+    entry_fills: int
+    average_entry: float
+    first_entry: float
+    last_entry: float
+    location: float | None  # 0 = bought the holding-span low (long)
+    improvement_vs_first_r: float | None
+    improvement_vs_last_r: float | None
 
 
-class InvalidTrade(BaseModel):
+class ExecutionScore(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    action_seq: int
-    reason: str
+    actual_r: float | None
+    plan_r: float | None
+    diff_r: float | None
+    off_plan_fills: int
+    stop_widened: int
+    stop_tightened: int
+    cancels: int
+    hold_sessions: int
+    overnight: bool
+    adherent: bool
+    traded: bool
+
+
+class LuckScore(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    samples: int
+    plan_percentile: float | None
+    actual_percentile: float | None
+    random_mean_r: float | None
 
 
 class SessionScore(BaseModel):
@@ -271,13 +423,17 @@ class SessionScore(BaseModel):
 
     score_version: str = PRACTICE_SCORE_VERSION
     bar_count: int
-    day_open: float
-    day_close: float
-    big_picture: BigPictureScore | None
-    trades: tuple[TradeScore, ...]
-    invalid_trades: tuple[InvalidTrade, ...] = ()
-    total_r: float
+    sessions_covered: int
+    big_picture: BigPictureScore
+    plan_side: PlanSide
+    execution: ExecutionScore
+    split: SplitScore | None
+    entry_levels: tuple[LevelOutcome, ...]
+    luck: LuckScore | None
+    live: LiveState
+    plan_live: LiveState | None
     day_type: DayType
+    warnings: tuple[str, ...] = ()
     scored_at_utc: datetime
 
 
@@ -290,8 +446,9 @@ class PracticeSession(BaseModel):
     created_at_utc: datetime
     phase: SessionPhase
     problem: PracticeProblem
-    big_picture: BigPicture | None = None
-    actions: tuple[PracticeAction, ...] = ()
+    plan: TradePlan | None = None
+    intents: tuple[Intent, ...] = ()
+    bars: tuple[tuple[int, float, float, float, float, float | None], ...] = ()
     integrity: tuple[IntegrityEvent, ...] = ()
     score: SessionScore | None = None
     finished_at_utc: datetime | None = None
@@ -301,14 +458,16 @@ class PracticeSession(BaseModel):
         return len(self.integrity) > 0
 
 
-class OpenPosition(BaseModel):
-    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+class LegacySession(BaseModel):
+    """Minimal read of a v1 file: enough to count it and avoid re-issuing."""
 
-    side: TradeSide
-    entry_bar_time_s: int
-    client_price: float
-    stop: float
-    target: float | None
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="ignore")
+
+    schema_version: Literal["practice_session.v1"]
+    session_id: str
+    created_at_utc: datetime
+    phase: str
+    problem_id: str
 
 
 class PracticeSessionView(BaseModel):
@@ -316,13 +475,14 @@ class PracticeSessionView(BaseModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
+    schema_version: str
     session_id: str
     evidence_origin: str
     phase: SessionPhase
     problem: PublicProblem
-    big_picture: BigPicture | None
-    actions: tuple[PracticeAction, ...]
-    open_position: OpenPosition | None
+    plan: TradePlan | None
+    intents: tuple[Intent, ...]
+    live: LiveState | None
     integrity: tuple[IntegrityEvent, ...]
     skipped: bool
     score: SessionScore | None
@@ -332,7 +492,7 @@ class PracticeSessionView(BaseModel):
 class GroupStats(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    trades: int
+    sessions: int
     win_rate: float | None
     mean_r: float | None
     total_r: float
@@ -343,16 +503,24 @@ class PracticeStats(BaseModel):
 
     sessions_finished: int
     sessions_skipped: int
+    sessions_watch: int
+    legacy_v1_sessions: int
     overall: GroupStats
+    plan_overall: GroupStats
     aligned: GroupStats
     counter: GroupStats
-    no_bias: GroupStats
+    no_alignment: GroupStats
+    same_day: GroupStats
+    overnight: GroupStats
+    by_hold_sessions: dict[str, GroupStats]
+    adherent: GroupStats
+    deviated: GroupStats
     by_tag: dict[str, GroupStats]
     by_market: dict[str, GroupStats]
     by_day_type: dict[str, GroupStats]
-    big_picture_day_accuracy: float | None
-    big_picture_next_day_accuracy: float | None
-    level_hit_rate: float | None
+    d0_accuracy: float | None
+    three_day_held_rate: float | None
+    entry_level_hit_rate: float | None
     mean_luck_percentile: float | None
 
 

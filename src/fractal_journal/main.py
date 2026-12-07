@@ -44,12 +44,12 @@ from fractal_journal.kis_daily_history import DAILY_TIMEFRAME
 from fractal_journal.kis_provider import KisOhlcvProvider
 from fractal_journal.practice_bank import BankUnavailableError, FileProblemBank
 from fractal_journal.practice_models import (
-    ActionCreate,
     BankSummary,
-    BigPictureCreate,
-    FinishCreate,
+    BarsUpload,
     IntegrityEventCreate,
+    IntentCreate,
     MarketChoice,
+    PlanCreate,
     PracticeSessionView,
     PracticeStats,
 )
@@ -773,21 +773,29 @@ def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
     ) -> PracticeSessionView:
         return practice.view(practice.get(session_id))
 
-    @app.post("/api/practice/sessions/{session_id}/big-picture")
-    def lock_practice_big_picture(
+    @app.post("/api/practice/sessions/{session_id}/plan")
+    def lock_practice_plan(
         session_id: str,
-        payload: BigPictureCreate,
+        payload: PlanCreate,
         _: Annotated[None, Depends(_check_write_auth(services))],
     ) -> PracticeSessionView:
-        return practice.view(practice.lock_big_picture(session_id, payload))
+        return practice.view(practice.lock_plan(session_id, payload))
 
-    @app.post("/api/practice/sessions/{session_id}/actions")
-    def add_practice_action(
+    @app.post("/api/practice/sessions/{session_id}/bars")
+    def add_practice_bars(
         session_id: str,
-        payload: ActionCreate,
+        payload: BarsUpload,
         _: Annotated[None, Depends(_check_write_auth(services))],
     ) -> PracticeSessionView:
-        return practice.view(practice.add_action(session_id, payload))
+        return practice.view(practice.add_bars(session_id, payload))
+
+    @app.post("/api/practice/sessions/{session_id}/intents")
+    def add_practice_intent(
+        session_id: str,
+        payload: IntentCreate,
+        _: Annotated[None, Depends(_check_write_auth(services))],
+    ) -> PracticeSessionView:
+        return practice.view(practice.add_intent(session_id, payload))
 
     @app.post("/api/practice/sessions/{session_id}/integrity")
     def add_practice_integrity(
@@ -800,7 +808,7 @@ def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
     @app.post("/api/practice/sessions/{session_id}/finish")
     def finish_practice_session(
         session_id: str,
-        payload: FinishCreate,
+        payload: BarsUpload,
         _: Annotated[None, Depends(_check_write_auth(services))],
     ) -> PracticeSessionView:
         return practice.view(practice.finish(session_id, payload))

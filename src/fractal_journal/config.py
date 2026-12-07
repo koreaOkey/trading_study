@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     # auto-synced data dir; practice sessions themselves stay in data_dir.
     practice_bank_path: Path = Field(
         default=Path(
-            "/home/lee/.local/share/tradingview-fractal-replay-journal/practice/problem_bank.json",
+            "/home/lee/.local/share/tradingview-fractal-replay-journal/practice/problem_bank_v2.json",
         ),
         validation_alias="TRFJ_PRACTICE_BANK_PATH",
     )

@@ -1,50 +1,50 @@
-"""Deterministic scoring for replay trading practice sessions.
+"""Scoring for practice v2: big picture, plan vs execution, scaling, luck.
 
-All prices come from the day's 1-minute bars that TradingView replay revealed
-(uploaded at finish). Fills are re-derived here from those bars; the price the
-extension showed at click time is kept only for a mismatch warning. Criteria
-are documented in docs/practice-replay.md.
+Prices come from the 1-minute bars TradingView replay revealed (D0..D2 regular
+sessions, uploaded by the extension). Criteria: docs/practice-replay.md §5.
 """
 
 import random
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from fractal_journal.practice_engine import (
+    SimulationInput,
+    SimulationResult,
+    hold_end_seconds,
+    simulate,
+)
 from fractal_journal.practice_models import (
-    BigPicture,
     BigPictureScore,
     DirectionCall,
-    Expectation,
-    InvalidTrade,
+    ExecutionScore,
+    Fill,
+    HoldLimit,
     LevelOutcome,
-    PracticeAction,
+    LuckScore,
+    PlanLevel,
+    PlanSide,
     PracticeProblem,
     PracticeSession,
     ReplayBar,
     SessionScore,
-    TradeScore,
-    TradeSide,
-    TrendView,
+    SessionWindow,
+    SplitScore,
+    TodayView,
+    TradePlan,
 )
-
-Bias = Literal["up", "down", "range", "none"]
-ExitReason = Literal["manual", "stop", "target", "session_end"]
-PostExitLabel = Literal["continued", "reversed", "flat"]
 
 LEVEL_TOUCH_ATR = 0.25
 LEVEL_REACTION_ATR = 0.5
 RANGE_DAY_ATR = 0.5
-ENTRY_CONTEXT_BARS = 30
-POST_EXIT_BARS = 30
-POST_EXIT_FLAT_R = 0.25
 LUCK_SAMPLES = 1_000
 MIN_LUCK_BARS = 3
-PRICE_MISMATCH_TOLERANCE = 1e-6
 FLOAT_EPSILON = 1e-12
 MILLISECOND_EPOCH_FLOOR = 10_000_000_000
 OHLC_FIELDS = 5
+
+BarRow = tuple[int, float, float, float, float, float | None]
 
 
 def _row_bar(row: Sequence[float | None]) -> ReplayBar | None:
@@ -70,41 +70,46 @@ def _row_bar(row: Sequence[float | None]) -> ReplayBar | None:
     )
 
 
-def bars_from_rows(
+def window_index(windows: Sequence[SessionWindow], time_s: int) -> int | None:
+    for index, window in enumerate(windows):
+        if window.open_utc.timestamp() <= time_s <= window.close_utc.timestamp():
+            return index
+    return None
+
+
+def merge_bars(
+    existing: Sequence[Sequence[float | None]],
     rows: Sequence[Sequence[float | None]],
-    open_s: int,
-    close_s: int,
+    windows: Sequence[SessionWindow],
 ) -> tuple[ReplayBar, ...]:
-    """Sort, de-duplicate and clip uploaded rows to the regular session."""
+    """Sort, de-duplicate (later rows win) and keep regular-session bars only.
+
+    Extended-hours bars (US pre/post market) fall outside every window.
+    """
     by_time: dict[int, ReplayBar] = {}
-    for row in rows:
+    for row in (*existing, *rows):
         bar = _row_bar(row)
-        if bar is not None and open_s <= bar.time_s <= close_s:
+        if bar is not None and window_index(windows, bar.time_s) is not None:
             by_time[bar.time_s] = bar
     return tuple(by_time[key] for key in sorted(by_time))
 
 
-def derive_bias(trend: TrendView, expectation: Expectation) -> Bias:
-    if expectation is Expectation.RANGE:
-        return "range"
-    if trend is TrendView.RANGE:
-        return "range" if expectation is Expectation.CONTINUATION else "none"
-    same: Bias = "up" if trend is TrendView.UP else "down"
-    opposite: Bias = "down" if trend is TrendView.UP else "up"
-    return same if expectation is Expectation.CONTINUATION else opposite
+def to_rows(bars: Sequence[ReplayBar]) -> tuple[BarRow, ...]:
+    return tuple((b.time_s, b.open, b.high, b.low, b.close, b.volume) for b in bars)
 
 
-def _direction_call(bias: Bias, move_atr: float | None) -> DirectionCall:
-    if move_atr is None or bias == "none":
-        return DirectionCall(predicted=bias, actual_move_atr=move_atr, correct=None)
-    if bias == "range":
+def _direction_call(today: TodayView, move_atr: float | None) -> DirectionCall:
+    predicted: Literal["up", "down", "range"] = today.value
+    if move_atr is None:
+        return DirectionCall(predicted=predicted, actual_move_atr=None, correct=None)
+    if today is TodayView.RANGE:
         correct = abs(move_atr) < RANGE_DAY_ATR
-    elif bias == "up":
+    elif today is TodayView.UP:
         correct = move_atr > 0
     else:
         correct = move_atr < 0
     return DirectionCall(
-        predicted=bias,
+        predicted=predicted,
         actual_move_atr=round(move_atr, 4),
         correct=correct,
     )
@@ -127,7 +132,7 @@ def _reacts(role: str, bar: ReplayBar, price: float, reaction: float) -> bool:
 
 
 def score_level(price: float, bars: Sequence[ReplayBar], atr: float) -> LevelOutcome:
-    """Support/resistance role comes from the level's side of the day open.
+    """Support/resistance role comes from the level's side of the D0 open.
 
     Touch: a bar comes within 0.25 ATR. Held: after the touch bar, price moves
     0.5 ATR away in the reaction direction before any 1-minute close beyond
@@ -170,330 +175,184 @@ def score_level(price: float, bars: Sequence[ReplayBar], atr: float) -> LevelOut
 
 
 def score_big_picture(
-    big_picture: BigPicture,
-    bars: Sequence[ReplayBar],
+    plan: TradePlan,
+    d0_bars: Sequence[ReplayBar],
     problem: PracticeProblem,
 ) -> BigPictureScore:
-    bias = derive_bias(big_picture.trend, big_picture.expectation)
-    day_open = bars[0].open
-    atr = problem.atr20_pct / 100.0 * day_open
-    day_move = (bars[-1].close - day_open) / atr
-    next_move = (
-        problem.next_close_vs_open_pct / problem.atr20_pct
-        if problem.next_close_vs_open_pct is not None
-        else None
-    )
-    levels = tuple(
-        score_level(level.price, bars, atr) for level in big_picture.key_levels
-    )
-    resolved = [level for level in levels if level.outcome != "untouched"]
-    hit_rate = (
-        sum(1 for level in resolved if level.outcome == "held") / len(resolved)
-        if resolved
-        else None
-    )
+    d0_open = d0_bars[0].open
+    atr = problem.atr20_pct / 100.0 * d0_open
+    d0_move = (d0_bars[-1].close - d0_open) / atr
+    follow_moves = [
+        (follow.close / problem.daily_open - 1.0) * 100.0 / problem.atr20_pct
+        for follow in problem.followups
+    ]
+    d0 = _direction_call(plan.today, d0_move)
+    d1 = _direction_call(plan.today, follow_moves[0] if follow_moves else None)
+    d2 = _direction_call(plan.today, follow_moves[1] if len(follow_moves) > 1 else None)
+    calls = [d0.correct, d1.correct, d2.correct]
+    held = None if None in calls else all(call is True for call in calls)
     return BigPictureScore(
-        bias=bias,
+        trend=plan.trend,
+        today=plan.today,
+        alignment=plan.alignment,
         atr_price=round(atr, 6),
-        day=_direction_call(bias, day_move),
-        next_day=_direction_call(bias, next_move),
-        levels=levels,
-        level_hit_rate=None if hit_rate is None else round(hit_rate, 4),
+        d0=d0,
+        d1=d1,
+        d2=d2,
+        three_day_held=held,
     )
 
 
-@dataclass(frozen=True, slots=True)
-class TradePlan:
-    entry_index: int
-    side: TradeSide
-    stop: float
-    target: float | None
+def total_r(result: SimulationResult) -> float | None:
+    live = result.live
+    if live.r_unit is None or not live.fills:
+        return None if live.r_unit is None else 0.0
+    return round((live.realized_r or 0.0) + (live.unrealized_r or 0.0), 4)
 
 
-@dataclass(frozen=True, slots=True)
-class TradeRun:
-    exit_index: int
-    exit_price: float
-    reason: ExitReason
+def _entry_fills(fills: Sequence[Fill]) -> list[Fill]:
+    entries: list[Fill] = []
+    position = 0.0
+    for fill in fills:
+        if position == 0 or (position > 0) == (fill.units > 0):
+            entries.append(fill)
+        position += fill.units
+        if abs(position) < FLOAT_EPSILON:
+            position = 0.0
+    return entries
 
 
-def run_trade(
+def score_split(
+    fills: Sequence[Fill],
     bars: Sequence[ReplayBar],
-    plan: TradePlan,
-    last_index: int,
-    end_reason: ExitReason,
-) -> TradeRun:
-    """Walk bars after entry; stop/target fill at their own price.
+    r_unit: float | None,
+) -> SplitScore | None:
+    entries = _entry_fills(fills)
+    if not entries:
+        return None
+    long = entries[0].units > 0
+    sign = 1.0 if long else -1.0
+    size = sum(abs(fill.units) for fill in entries)
+    average = sum(fill.price * abs(fill.units) for fill in entries) / size
+    span = [bar for bar in bars if entries[0].time_s <= bar.time_s <= fills[-1].time_s]
+    location: float | None = None
+    if span:
+        high = max(bar.high for bar in span)
+        low = min(bar.low for bar in span)
+        if high > low:
+            raw = (
+                (average - low) / (high - low)
+                if long
+                else (high - average) / (high - low)
+            )
+            location = round(min(max(raw, 0.0), 1.0), 4)
 
-    When one bar touches both, the stop is taken first. Without a hit the
-    trade exits at the close of ``last_index`` with ``end_reason``.
-    """
-    for index in range(plan.entry_index + 1, last_index + 1):
-        bar = bars[index]
-        long = plan.side == "long"
-        if (bar.low <= plan.stop) if long else (bar.high >= plan.stop):
-            return TradeRun(index, plan.stop, "stop")
-        if plan.target is not None and (
-            (bar.high >= plan.target) if long else (bar.low <= plan.target)
-        ):
-            return TradeRun(index, plan.target, "target")
-    return TradeRun(last_index, bars[last_index].close, end_reason)
+    def improvement(reference: float) -> float | None:
+        return round(sign * (reference - average) / r_unit, 4) if r_unit else None
+
+    return SplitScore(
+        entry_fills=len(entries),
+        average_entry=round(average, 6),
+        first_entry=entries[0].price,
+        last_entry=entries[-1].price,
+        location=location,
+        improvement_vs_first_r=improvement(entries[0].price),
+        improvement_vs_last_r=improvement(entries[-1].price),
+    )
 
 
-def _signed(side: TradeSide, value: float) -> float:
-    return value if side == "long" else -value
-
-
-def _index_at_or_before(bars: Sequence[ReplayBar], time_s: int) -> int | None:
-    found: int | None = None
-    for index, bar in enumerate(bars):
-        if bar.time_s > time_s:
-            break
-        found = index
-    return found
-
-
-@dataclass(frozen=True, slots=True)
-class LuckSpec:
-    side: TradeSide
-    risk: float
-    target_distance: float | None
-    holding_bars: int
-    samples: int = LUCK_SAMPLES
+def _shift(levels: Sequence[PlanLevel], shift: float) -> tuple[PlanLevel, ...]:
+    return tuple(
+        PlanLevel(price=max(level.price + shift, 1e-9), weight=level.weight)
+        for level in levels
+    )
 
 
 def simulate_luck(
+    plan: TradePlan,
     bars: Sequence[ReplayBar],
-    spec: LuckSpec,
+    d0_count: int,
     rng: random.Random,
+    samples: int = LUCK_SAMPLES,
 ) -> list[float]:
-    """R outcomes of random-time entries on the same day.
+    """R of the same plan shape started at random D0 bars.
 
-    Same side, same stop distance, same target distance (if any) and the same
-    maximum holding time as the user's trade.
+    Same level offsets from the start-bar open, weights, stop/target distances
+    and hold deadline as the real plan; no manual intents.
     """
-    if len(bars) < MIN_LUCK_BARS or spec.risk <= 0:
+    if plan.side is PlanSide.WATCH or plan.stop is None or d0_count < MIN_LUCK_BARS:
         return []
-    hold = max(1, spec.holding_bars)
-    direction = 1.0 if spec.side == "long" else -1.0
+    reference = bars[0].open
     results: list[float] = []
-    for _ in range(spec.samples):
-        entry_index = rng.randrange(0, len(bars) - 1)
-        entry = bars[entry_index].close
-        plan = TradePlan(
-            entry_index=entry_index,
-            side=spec.side,
-            stop=entry - direction * spec.risk,
-            target=(
-                None
-                if spec.target_distance is None
-                else entry + direction * spec.target_distance
+    for _ in range(samples):
+        start = rng.randrange(0, d0_count)
+        shift = bars[start].open - reference
+        # Same deadline as the real plan: D0 close (same-day) or D2 close.
+        end = d0_count - 1 if plan.hold is HoldLimit.SAME_DAY else len(bars) - 1
+        shifted = plan.model_copy(
+            update={
+                "entries": _shift(plan.entries, shift),
+                "targets": _shift(plan.targets, shift),
+                "stop": plan.stop + shift,
+            },
+        )
+        result = simulate(
+            SimulationInput(
+                plan=shifted,
+                intents=(),
+                bars=bars[: end + 1],
+                hold_end_s=bars[end].time_s,
+                start_index=start,
+                stop_when_flat=True,
             ),
         )
-        last = min(entry_index + hold, len(bars) - 1)
-        run = run_trade(bars, plan, last, "manual")
-        results.append(_signed(spec.side, run.exit_price - entry) / spec.risk)
+        results.append(total_r(result) or 0.0)
     return results
 
 
-def _percentile(value: float, samples: Sequence[float]) -> float | None:
-    if not samples:
+def _percentile(value: float | None, samples: Sequence[float]) -> float | None:
+    if value is None or not samples:
         return None
     below = sum(1 for sample in samples if sample < value - FLOAT_EPSILON)
     equal = sum(1 for sample in samples if abs(sample - value) <= FLOAT_EPSILON)
     return round((below + 0.5 * equal) / len(samples) * 100.0, 2)
 
 
-def _excursions(
+def _execution(
+    session: PracticeSession,
     bars: Sequence[ReplayBar],
-    plan: TradePlan,
-    run: TradeRun,
-    risk: float,
-) -> tuple[float, float]:
-    held = bars[plan.entry_index + 1 : run.exit_index + 1]
-    if not held:
-        return 0.0, 0.0
-    entry = bars[plan.entry_index].close
-    if plan.side == "long":
-        favorable = max(bar.high for bar in held) - entry
-        adverse = min(bar.low for bar in held) - entry
-    else:
-        favorable = entry - min(bar.low for bar in held)
-        adverse = entry - max(bar.high for bar in held)
-    mfe = max(favorable / risk, 0.0)
-    mae = min(adverse / risk, 0.0)
-    if run.reason == "stop":
-        mae = max(mae, -1.0)
-    if run.reason == "target":
-        mfe = min(mfe, _signed(plan.side, run.exit_price - entry) / risk)
-    return mfe, mae
-
-
-def _entry_location(bars: Sequence[ReplayBar], plan: TradePlan) -> float | None:
-    start = max(0, plan.entry_index - ENTRY_CONTEXT_BARS)
-    window = bars[start : plan.entry_index + ENTRY_CONTEXT_BARS + 1]
-    high = max(bar.high for bar in window)
-    low = min(bar.low for bar in window)
-    if high <= low:
-        return None
-    entry = bars[plan.entry_index].close
-    location = (
-        (entry - low) / (high - low)
-        if plan.side == "long"
-        else (high - entry) / (high - low)
+    actual: SimulationResult,
+    plan_r: float | None,
+) -> ExecutionScore:
+    live = actual.live
+    windows_held = {
+        window_index(session.problem.windows, bars[i].time_s)
+        for i, units in enumerate(actual.position_by_bar)
+        if units != 0 and i < len(bars)
+    }
+    windows_held.discard(None)
+    off_plan = sum(1 for fill in live.fills if fill.source == "manual")
+    widened = sum(1 for move in live.stop_moves if move.change == "widened")
+    tightened = sum(1 for move in live.stop_moves if move.change == "tightened")
+    cancels = sum(1 for intent in session.intents if intent.kind == "cancel")
+    actual_r = total_r(actual)
+    return ExecutionScore(
+        actual_r=actual_r,
+        plan_r=plan_r,
+        diff_r=(
+            round(actual_r - plan_r, 4)
+            if actual_r is not None and plan_r is not None
+            else None
+        ),
+        off_plan_fills=off_plan,
+        stop_widened=widened,
+        stop_tightened=tightened,
+        cancels=cancels,
+        hold_sessions=len(windows_held),
+        overnight=len(windows_held) > 1,
+        adherent=off_plan == 0 and widened == 0 and cancels == 0,
+        traded=bool(live.fills),
     )
-    return round(min(max(location, 0.0), 1.0), 4)
-
-
-def _post_exit(
-    bars: Sequence[ReplayBar],
-    run: TradeRun,
-    side: TradeSide,
-    risk: float,
-) -> tuple[float | None, float | None, PostExitLabel | None]:
-    after = bars[run.exit_index + 1 : run.exit_index + 1 + POST_EXIT_BARS]
-    if not after:
-        return None, None, None
-    up = max(max(bar.high for bar in after) - run.exit_price, 0.0) / risk
-    down = max(run.exit_price - min(bar.low for bar in after), 0.0) / risk
-    continued, reversed_ = (up, down) if side == "long" else (down, up)
-    label: PostExitLabel
-    if max(continued, reversed_) < POST_EXIT_FLAT_R:
-        label = "flat"
-    else:
-        label = "continued" if continued > reversed_ else "reversed"
-    return round(continued, 4), round(reversed_, 4), label
-
-
-@dataclass(frozen=True, slots=True)
-class PairedTrade:
-    enter: PracticeAction
-    exit: PracticeAction | None
-
-
-def pair_actions(
-    actions: Sequence[PracticeAction],
-) -> tuple[list[PairedTrade], list[InvalidTrade]]:
-    paired: list[PairedTrade] = []
-    invalid: list[InvalidTrade] = []
-    open_enter: PracticeAction | None = None
-    for action in sorted(actions, key=lambda item: item.seq):
-        if action.kind == "enter":
-            if open_enter is not None:
-                invalid.append(
-                    InvalidTrade(action_seq=action.seq, reason="position_already_open"),
-                )
-                continue
-            open_enter = action
-        elif open_enter is not None:
-            paired.append(PairedTrade(open_enter, action))
-            open_enter = None
-    if open_enter is not None:
-        paired.append(PairedTrade(open_enter, None))
-    return paired, invalid
-
-
-def _plan_for(
-    pair: PairedTrade,
-    bars: Sequence[ReplayBar],
-) -> TradePlan | str:
-    enter = pair.enter
-    if enter.side is None or enter.stop is None:
-        return "missing_side_or_stop"
-    entry_index = _index_at_or_before(bars, enter.bar_time_s)
-    if entry_index is None:
-        return "entry_bar_missing"
-    entry = bars[entry_index].close
-    if _signed(enter.side, entry - enter.stop) <= 0:
-        return "stop_on_wrong_side"
-    if enter.target is not None and _signed(enter.side, enter.target - entry) <= 0:
-        return "target_on_wrong_side"
-    return TradePlan(entry_index, enter.side, enter.stop, enter.target)
-
-
-def _score_one(
-    pair: PairedTrade,
-    plan: TradePlan,
-    bars: Sequence[ReplayBar],
-    context: tuple[Bias, str, int],
-) -> TradeScore:
-    bias, seed, index = context
-    enter = pair.enter
-    entry_bar = bars[plan.entry_index]
-    entry = entry_bar.close
-    warnings: list[str] = []
-    if entry_bar.time_s != enter.bar_time_s:
-        warnings.append("entry_bar_not_exact")
-    if abs(entry - enter.client_price) > PRICE_MISMATCH_TOLERANCE * max(entry, 1.0):
-        warnings.append("entry_price_mismatch")
-    if pair.exit is None:
-        run = run_trade(bars, plan, len(bars) - 1, "session_end")
-    else:
-        exit_index = _index_at_or_before(bars, pair.exit.bar_time_s)
-        last = max(exit_index or plan.entry_index, plan.entry_index)
-        run = run_trade(bars, plan, last, "manual")
-        if pair.exit.exit_reason in ("stop", "target") and (
-            pair.exit.exit_reason != run.reason
-        ):
-            warnings.append("auto_exit_mismatch")
-    risk = _signed(plan.side, entry - plan.stop)
-    r_multiple = _signed(plan.side, run.exit_price - entry) / risk
-    mfe, mae = _excursions(bars, plan, run, risk)
-    continued, reversed_, label = _post_exit(bars, run, plan.side, risk)
-    holding = run.exit_index - plan.entry_index
-    spec = LuckSpec(
-        side=plan.side,
-        risk=risk,
-        target_distance=None if plan.target is None else abs(plan.target - entry),
-        holding_bars=holding,
-    )
-    samples = simulate_luck(bars, spec, random.Random(f"{seed}:{enter.seq}"))  # noqa: S311
-    aligned = (
-        (bias == "up") == (plan.side == "long") if bias in ("up", "down") else None
-    )
-    return TradeScore(
-        index=index,
-        side=plan.side,
-        tags=enter.tags,
-        entry_time_s=entry_bar.time_s,
-        entry_price=entry,
-        stop=plan.stop,
-        target=plan.target,
-        risk=round(risk, 6),
-        exit_time_s=bars[run.exit_index].time_s,
-        exit_price=run.exit_price,
-        exit_reason=run.reason,
-        r_multiple=round(r_multiple, 4),
-        holding_bars=holding,
-        mfe_r=round(mfe, 4),
-        mae_r=round(mae, 4),
-        entry_location=_entry_location(bars, plan),
-        exit_efficiency=round(r_multiple / mfe, 4) if mfe > 0 else None,
-        post_exit_continued_r=continued,
-        post_exit_reversed_r=reversed_,
-        post_exit_label=label,
-        aligned_with_bias=aligned,
-        luck_percentile=_percentile(r_multiple, samples),
-        luck_samples=len(samples),
-        warnings=tuple(warnings),
-    )
-
-
-def score_trades(
-    actions: Sequence[PracticeAction],
-    bars: Sequence[ReplayBar],
-    bias: Bias,
-    seed: str,
-) -> tuple[tuple[TradeScore, ...], tuple[InvalidTrade, ...]]:
-    paired, invalid = pair_actions(actions)
-    scores: list[TradeScore] = []
-    for pair in paired:
-        plan = _plan_for(pair, bars)
-        if isinstance(plan, str):
-            invalid.append(InvalidTrade(action_seq=pair.enter.seq, reason=plan))
-            continue
-        scores.append(_score_one(pair, plan, bars, (bias, seed, len(scores))))
-    return tuple(scores), tuple(invalid)
 
 
 def score_session(
@@ -501,24 +360,59 @@ def score_session(
     bars: Sequence[ReplayBar],
     scored_at: datetime,
 ) -> SessionScore:
-    if not bars:
-        message = "no_bars"
+    plan = session.plan
+    problem = session.problem
+    if plan is None:
+        message = "plan_not_locked"
         raise ValueError(message)
-    big_score = (
-        score_big_picture(session.big_picture, bars, session.problem)
-        if session.big_picture is not None
+    d0_bars = [b for b in bars if window_index(problem.windows[:1], b.time_s) == 0]
+    if not d0_bars:
+        message = "no_d0_bars"
+        raise ValueError(message)
+    warnings: list[str] = []
+    hold_end = hold_end_seconds(problem.windows, plan.hold)
+    actual = simulate(SimulationInput(plan, session.intents, bars, hold_end))
+    if not actual.live.hold_ended:
+        warnings.append("hold_end_not_reached")
+    plan_result = (
+        simulate(SimulationInput(plan, (), bars, hold_end))
+        if plan.side is not PlanSide.WATCH
         else None
     )
-    bias: Bias = big_score.bias if big_score is not None else "none"
-    trades, invalid = score_trades(session.actions, bars, bias, session.session_id)
+    plan_r = total_r(plan_result) if plan_result is not None else None
+    atr = problem.atr20_pct / 100.0 * d0_bars[0].open
+    held_bars = [b for b in bars if b.time_s <= hold_end]
+    luck: LuckScore | None = None
+    samples = simulate_luck(
+        plan,
+        held_bars,
+        len(d0_bars),
+        random.Random(session.session_id),  # noqa: S311 — reproducible sampling
+    )
+    actual_r = total_r(actual)
+    if samples:
+        luck = LuckScore(
+            samples=len(samples),
+            plan_percentile=_percentile(plan_r, samples),
+            actual_percentile=_percentile(actual_r, samples),
+            random_mean_r=round(sum(samples) / len(samples), 4),
+        )
     return SessionScore(
         bar_count=len(bars),
-        day_open=bars[0].open,
-        day_close=bars[-1].close,
-        big_picture=big_score,
-        trades=trades,
-        invalid_trades=invalid,
-        total_r=round(sum(trade.r_multiple for trade in trades), 4),
-        day_type=session.problem.day_type,
+        sessions_covered=len(
+            {window_index(problem.windows, b.time_s) for b in bars} - {None},
+        ),
+        big_picture=score_big_picture(plan, d0_bars, problem),
+        plan_side=plan.side,
+        execution=_execution(session, held_bars, actual, plan_r),
+        split=score_split(actual.live.fills, held_bars, actual.live.r_unit),
+        entry_levels=tuple(
+            score_level(level.price, held_bars, atr) for level in plan.entries
+        ),
+        luck=luck,
+        live=actual.live,
+        plan_live=plan_result.live if plan_result is not None else None,
+        day_type=problem.day_type,
+        warnings=tuple(warnings),
         scored_at_utc=scored_at,
     )
