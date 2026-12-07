@@ -6,6 +6,8 @@ import type { ReplayCommand, ReplayLine } from "./bridgeProtocol"
 import { practiceRequestMessageResponseSchema } from "./messageProtocol"
 import {
   ALIGNMENT_LABEL,
+  CLIENT_VERSION,
+  EXIT_RULE_LABEL,
   FRACTIONS,
   PRESET_TAGS,
   alignmentOf,
@@ -17,20 +19,26 @@ import {
   evaluateTimeChange,
   exchangeTime,
   holdEndSec,
+  horizonLabel,
+  isSwing,
   nextOpenAfter,
+  parseNeedMore,
   parsePlan,
   parsePrice,
   practiceErrorLabel,
   presetsSchema,
+  readFromSec,
   resolutionLabel,
   resolutionSeconds,
   sameResolution,
+  scoringResolutionOf,
   sessionIndexAt,
   sessionViewSchema,
+  stopPrice,
   symbolMatches,
   windowBounds,
 } from "./practiceModel"
-import type { IntegrityCode, LiveView, Preset, SessionView } from "./practiceModel"
+import type { IntegrityCode, LiveView, Preset, SessionView, SetupInfo } from "./practiceModel"
 import { sendReplayCommand } from "./replayControl"
 import type { ReplayBar, ReplayResult, ReplayStateView } from "./replayControl"
 import { getSettings } from "./storage"
@@ -56,6 +64,12 @@ export const practicePanelMarkup = (): string => `
           <option value="kr">국장</option>
           <option value="us">미장</option>
         </select></label>
+        <label class="fj-field-wide" data-pr-setup-field hidden>셋업<select data-pr-setup>
+          <option value="any" selected>전체 (돌파·눌림목·RSI(2) 고르게)</option>
+          <option value="breakout">돌파</option>
+          <option value="pullback">눌림목</option>
+          <option value="rsi2">RSI(2) 과매도 반등</option>
+        </select></label>
       </div>
       <button class="fj-register-csv" type="button" data-pr-new>문제 받기</button>
       <div class="fj-pr-line" data-pr-bank></div>
@@ -63,15 +77,17 @@ export const practicePanelMarkup = (): string => `
     <section class="fj-section" data-pr-problem hidden>
       <div class="fj-section-title">문제</div>
       <div class="fj-pr-headline" data-pr-headline></div>
+      <div class="fj-pr-result" data-pr-setup-box hidden></div>
       <div class="fj-pr-line" data-pr-replay></div>
       <button class="fj-register-csv" type="button" data-pr-prepare>차트 준비 (종목·큰 흐름 봉·리플레이 시작)</button>
     </section>
     <section class="fj-section" data-pr-plan hidden>
-      <div class="fj-section-title">1단계 · 큰 그림과 매매 계획 (시가 전에 잠금)</div>
+      <div class="fj-section-title" data-pr-plan-title>1단계 · 큰 그림과 매매 계획 (시가 전에 잠금)</div>
       <div class="fj-grid">
         <label>큰 흐름 봉<select data-pr-context></select></label>
         <label>판단 봉<select data-pr-decision></select></label>
-        <label class="fj-field-wide">평가 기간<select data-pr-horizon></select></label>
+        <label class="fj-field-wide" data-pr-exit-field hidden>청산 방식<select data-pr-exit></select></label>
+        <label class="fj-field-wide" data-pr-horizon-field>평가 기간<select data-pr-horizon></select></label>
       </div>
       <div class="fj-field-label">큰 흐름</div>
       <div class="fj-segments" role="group" data-pr-trend>
@@ -79,7 +95,7 @@ export const practicePanelMarkup = (): string => `
         <button type="button" data-value="down">하락</button>
         <button type="button" data-value="range">박스</button>
       </div>
-      <div class="fj-field-label">오늘 예상 (오늘 시가 대비 종가)</div>
+      <div class="fj-field-label" data-pr-today-label>오늘 예상 (오늘 시가 대비 종가)</div>
       <div class="fj-segments" role="group" data-pr-today>
         <button type="button" data-value="up">오름</button>
         <button type="button" data-value="down">내림</button>
@@ -95,8 +111,10 @@ export const practicePanelMarkup = (): string => `
       <div data-pr-orders>
         <div class="fj-grid">${levelRow("entry", 1)}${levelRow("entry", 2)}${levelRow("entry", 3)}</div>
         <div class="fj-grid">
+          <label class="fj-field-wide" data-pr-stop-choice-field hidden>손절 기준<select data-pr-stop-choice></select></label>
           <label class="fj-field-wide">손절가 (포지션 전체)<input data-pr-plan-stop inputmode="decimal" autocomplete="off" /></label>
         </div>
+        <div class="fj-pr-line" data-pr-stop-note hidden></div>
         <div class="fj-grid">${levelRow("target", 1)}${levelRow("target", 2)}</div>
       </div>
       <div class="fj-pr-tags" data-pr-plan-tags></div>
@@ -129,6 +147,7 @@ export const practicePanelMarkup = (): string => `
       <input class="fj-pr-input" data-pr-note maxlength="300" placeholder="이유 (자유 입력)" autocomplete="off" />
       <div class="fj-pr-result" data-pr-fills></div>
       <button class="fj-register-csv fj-register-csv-secondary" type="button" data-pr-finish>판 끝내기 (평가 기간 끝까지 진행 후 채점)</button>
+      <div class="fj-pr-line" data-pr-swing-hint hidden>스윙: 계획 주문은 D1부터 걸립니다. D0 종가에 바로 사려면 지금(D0 봉) 매수를 누르세요.</div>
     </section>
     <section class="fj-section" data-pr-result hidden>
       <div class="fj-section-title">채점</div>
@@ -236,6 +255,16 @@ export const bindPracticeTab = (root: HTMLElement): void => {
   const dualToggle = q<HTMLInputElement>("[data-pr-dual]")
   const styleSelect = q<HTMLSelectElement>("[data-pr-style]")
   const marketSelect = q<HTMLSelectElement>("[data-pr-market]")
+  const setupSelect = q<HTMLSelectElement>("[data-pr-setup]")
+  const setupField = q<HTMLElement>("[data-pr-setup-field]")
+  const setupBox = q<HTMLElement>("[data-pr-setup-box]")
+  const exitSelect = q<HTMLSelectElement>("[data-pr-exit]")
+  const exitField = q<HTMLElement>("[data-pr-exit-field]")
+  const horizonField = q<HTMLElement>("[data-pr-horizon-field]")
+  const stopChoiceSelect = q<HTMLSelectElement>("[data-pr-stop-choice]")
+  const stopChoiceField = q<HTMLElement>("[data-pr-stop-choice-field]")
+  const stopNote = q<HTMLElement>("[data-pr-stop-note]")
+  const planStopInput = q<HTMLInputElement>("[data-pr-plan-stop]")
   const contextSelect = q<HTMLSelectElement>("[data-pr-context]")
   const decisionSelect = q<HTMLSelectElement>("[data-pr-decision]")
   const horizonSelect = q<HTMLSelectElement>("[data-pr-horizon]")
@@ -266,6 +295,8 @@ export const bindPracticeTab = (root: HTMLElement): void => {
   let prepared = false
   let dual = false
   let fraction = 1
+  let d0Close: number | null = null
+  let historyRows: ReplayBar[] = []
   const sentIntegrity = new Set<string>()
   const planTags = new Set<string>()
   const tradeTags = new Set<string>()
@@ -353,14 +384,62 @@ export const bindPracticeTab = (root: HTMLElement): void => {
   const fractionGroup = q<HTMLElement>("[data-pr-fraction]")
   if (fractionGroup !== null) selectSegment(fractionGroup, "1")
 
-  const applyPreset = (preset: Preset | undefined): void => {
+  const orderedHorizons = (preset: Preset, first: number): number[] =>
+    [...preset.horizons].sort((a, b) => (a === first ? -1 : b === first ? 1 : a - b))
+
+  const applyPreset = (preset: Preset | undefined, setup: SetupInfo | null = null): void => {
     if (preset === undefined) return
+    const swing = preset.style === "swing"
+    if (setupField !== null) setupField.hidden = !swing
     fillSelect(contextSelect, preset.context_resolutions, resolutionLabel)
-    fillSelect(decisionSelect, preset.decision_resolutions, resolutionLabel)
-    fillSelect(horizonSelect, [...preset.horizons].sort((a, b) => (a === preset.default_horizon ? -1 : b === preset.default_horizon ? 1 : a - b)), (v) =>
-      v === "1" ? "당일 (D0 안에 청산)" : `${v}거래일 이내`,
+    fillSelect(decisionSelect, setup?.decision_resolutions ?? preset.decision_resolutions, resolutionLabel)
+    const first = setup?.default_horizon ?? preset.default_horizon
+    fillSelect(horizonSelect, orderedHorizons(preset, first), (v) =>
+      v === "1" ? "당일 (D0 안에 청산)" : swing ? `${v}거래일 보유 (D1~D${v})` : `${v}거래일 이내`,
     )
+    if (exitField !== null) exitField.hidden = !swing
+    if (swing && exitSelect !== null) {
+      const rules = ["fixed", ...(preset.trend_exits ?? [])] as (keyof typeof EXIT_RULE_LABEL)[]
+      const ordered = setup?.recommend_trend_exit === true ? [...rules.slice(1), "fixed" as const] : rules
+      fillSelect(exitSelect, ordered, (v) => {
+        const label = EXIT_RULE_LABEL[v as keyof typeof EXIT_RULE_LABEL] ?? v
+        return v === "ma20" && setup?.recommend_trend_exit === true ? `${label} · 추천` : label
+      })
+    }
+    if (stopChoiceField !== null) stopChoiceField.hidden = !swing || setup === null
+    if (setup !== null) fillSelect(stopChoiceSelect, setup.stops.map((c) => c.key), (v) => setup.stops.find((c) => c.key === v)?.label ?? v)
+    if (stopNote !== null) {
+      stopNote.hidden = !swing || !setup?.stop_note
+      stopNote.textContent = setup?.stop_note ?? ""
+    }
+    const todayLabel = q<HTMLElement>("[data-pr-today-label]")
+    if (todayLabel !== null) todayLabel.textContent = swing ? "평가 기간 예상 (D0 종가 대비 끝 종가)" : "오늘 예상 (오늘 시가 대비 종가)"
+    const planTitle = q<HTMLElement>("[data-pr-plan-title]")
+    if (planTitle !== null) {
+      planTitle.textContent = swing ? "1단계 · 큰 그림과 매매 계획 (D0 종가를 보고 D1 전에 잠금)" : "1단계 · 큰 그림과 매매 계획 (시가 전에 잠금)"
+    }
+    syncExitVisibility()
   }
+
+  const currentSetup = (): SetupInfo | null => session?.problem.setup ?? null
+  const selectedStopChoice = () => currentSetup()?.stops.find((c) => c.key === stopChoiceSelect?.value)
+  const syncExitVisibility = (): void => {
+    if (horizonField !== null) horizonField.hidden = (exitSelect?.value ?? "fixed") !== "fixed" && !(exitField?.hidden ?? true)
+  }
+  const prefillSwingPlan = (): void => {
+    if (session === null || !isSwing(session) || d0Close === null) return
+    const entry = q<HTMLInputElement>("[data-pr-entry-price]")
+    if (entry !== null && entry.value.trim() === "") entry.value = String(d0Close)
+    const choice = selectedStopChoice()
+    if (planStopInput !== null) {
+      const price = stopPrice(choice, d0Close)
+      planStopInput.value = price === null ? "" : String(price)
+      planStopInput.disabled = choice?.ratio === null
+      planStopInput.placeholder = choice?.ratio === null ? "손절 없음 (1R = 2ATR)" : ""
+    }
+  }
+  exitSelect?.addEventListener("change", () => syncExitVisibility())
+  stopChoiceSelect?.addEventListener("change", () => prefillSwingPlan())
   contextSelect?.addEventListener("change", (event) => {
     if (!event.isTrusted || session?.phase !== "issued" || !prepared) return
     void command({ op: "resolution", resolution: contextRes() }, chartFor("context")).catch((error: unknown) =>
@@ -438,9 +517,27 @@ export const bindPracticeTab = (root: HTMLElement): void => {
       headline.textContent =
         `${session.preset.label} · ${p.market === "kr" ? "국장" : "미장"} ${p.kind === "etf" ? "ETF" : "종목"} · ` +
         `${p.tv_symbol}${p.name ? ` ${p.name}` : ""} · D0 ${p.day}` +
-        (session.plan ? ` · 판단 ${resolutionLabel(session.plan.decision_resolution)} · ${session.plan.horizon_days}일` : "") +
+        (session.plan ? ` · 판단 ${resolutionLabel(session.plan.decision_resolution)} · ${horizonLabel(session.plan)}` : "") +
         (session.skipped ? " · ⚠ 건너뜀(통계 제외)" : "")
     }
+    const setup = session?.problem.setup ?? null
+    if (setupBox !== null) {
+      setupBox.hidden = setup === null || phase === null
+      if (setup !== null) {
+        setupBox.replaceChildren(
+          createElement("div", "fj-pr-score-line", `셋업 · ${setup.label}`),
+          ...setup.conditions.map((line) => createElement("div", "fj-pr-score-line", `· ${line}`)),
+          createElement("div", "fj-pr-score-line", (setup.no_edge ? "⚠ " : "") + setup.backtest),
+        )
+      }
+    }
+    const swing = session !== null && isSwing(session)
+    for (const selector of ["[data-pr-session-end]", "[data-pr-next-session]"]) {
+      const button = q<HTMLButtonElement>(selector)
+      if (button !== null) button.hidden = swing
+    }
+    const hint = q<HTMLElement>("[data-pr-swing-hint]")
+    if (hint !== null) hint.hidden = !swing
     if (phase === "finished" && session !== null && scoreBox !== null) {
       scoreBox.replaceChildren(...describeScore(session).map((line) => createElement("div", "fj-pr-score-line", line)))
     }
@@ -485,7 +582,7 @@ export const bindPracticeTab = (root: HTMLElement): void => {
       // informational only
     }
     try {
-      presets = presetsSchema.parse(await practiceCall("GET", "/api/practice/styles"))
+      presets = presetsSchema.parse(await practiceCall("GET", "/api/practice/styles/v3"))
       if (styleSelect !== null) {
         styleSelect.replaceChildren(
           ...presets.map((preset) => {
@@ -501,7 +598,11 @@ export const bindPracticeTab = (root: HTMLElement): void => {
       const summary = bankSummarySchema.parse(await practiceCall("GET", `/api/practice/bank?style=${styleSelect?.value ?? "scalp"}`))
       if (bankLine !== null) {
         bankLine.textContent = summary.available
-          ? `문제 ${summary.total}개 (국장 ${summary.by_market["kr"] ?? 0} · 미장 ${summary.by_market["us"] ?? 0}) · 푼 문제 ${summary.played}`
+          ? `문제 ${summary.total}개 (국장 ${summary.by_market["kr"] ?? 0} · 미장 ${summary.by_market["us"] ?? 0})` +
+            (summary.by_setup
+              ? ` · 돌파 ${summary.by_setup["breakout"] ?? 0} · 눌림목 ${summary.by_setup["pullback"] ?? 0} · RSI(2) ${summary.by_setup["rsi2"] ?? 0}`
+              : "") +
+            ` · 푼 문제 ${summary.played}`
           : "문제 모음 없음 — spark에서 build_practice_bank.py 실행 필요"
       }
     } catch (error) {
@@ -533,14 +634,15 @@ export const bindPracticeTab = (root: HTMLElement): void => {
     if (session === null || session.phase !== "trading") return
     const last = state.lastBar
     if (last === null) return
-    const resolution = sameResolution(state.resolution, "1")
-      ? "1"
+    const scoring = scoringResolutionOf(session)
+    const resolution = sameResolution(state.resolution, scoring)
+      ? scoring
       : sameResolution(state.resolution, decisionRes())
         ? decisionRes()
         : null
     if (resolution === null) return
-    const bounds = windowBounds(session)
-    const from = Math.max((lastSynced[resolution] ?? (bounds[0]?.open ?? 0) - 1) + 1, bounds[0]?.open ?? 0)
+    const earliest = readFromSec(session, resolution)
+    const from = Math.max((lastSynced[resolution] ?? earliest - 1) + 1, earliest)
     const to = Math.min(last[0], holdEndSec(session))
     if (to < from) return
     const read = await command({ op: "readBars", fromSec: from, toSec: to }, chartFor("decision"))
@@ -576,6 +678,7 @@ export const bindPracticeTab = (root: HTMLElement): void => {
           opens,
           resolution: state.resolution,
           suspended: fastForwarding,
+          lockWindow: isSwing(session) ? 1 : 0,
         })
         if (code !== null) await reportIntegrity(code, `${previousTime ?? "-"} → ${state.currentTimeSec ?? "-"}`)
         previousTime = state.currentTimeSec
@@ -631,6 +734,8 @@ export const bindPracticeTab = (root: HTMLElement): void => {
     for (const key of Object.keys(lastSynced)) delete lastSynced[key]
     lineIds = []
     lineSignature = ""
+    d0Close = null
+    historyRows = []
     prepared = false
     fastForwarding = false
     sentIntegrity.clear()
@@ -655,6 +760,18 @@ export const bindPracticeTab = (root: HTMLElement): void => {
 
   styleSelect?.addEventListener("change", () => {
     applyPreset(presets.find((p) => p.style === styleSelect.value))
+    void practiceCall("GET", `/api/practice/bank?style=${styleSelect.value}`)
+      .then((raw) => {
+        const summary = bankSummarySchema.parse(raw)
+        if (bankLine !== null) {
+          bankLine.textContent = summary.available
+            ? `문제 ${summary.total}개 · 푼 문제 ${summary.played}`
+            : "문제 모음 없음 — spark에서 문제 모음 스크립트 실행 필요"
+        }
+      })
+      .catch((error: unknown) => {
+        if (bankLine !== null) bankLine.textContent = describeError(error)
+      })
   })
 
   on("[data-pr-new]", async () => {
@@ -668,12 +785,28 @@ export const bindPracticeTab = (root: HTMLElement): void => {
     const next = await sessionCall("POST", "/api/practice/sessions", {
       market: marketSelect?.value ?? "any",
       style: styleSelect?.value ?? "scalp",
+      setup: setupSelect?.value ?? "any",
+      client_version: CLIENT_VERSION,
     })
-    applyPreset(next.preset)
+    applyPreset(next.preset, next.problem.setup ?? null)
     await applySession(next)
     await storageSet(SESSION_KEY, next.session_id)
     setStatus("문제를 받았습니다 — 차트 준비를 누르세요", "ready")
   })
+
+  // Swing: daily bars up to D0 on the chart → D0 close + MA history.
+  async function readSwingHistory(chart: number | null): Promise<void> {
+    if (session === null) return
+    const bounds = windowBounds(session)
+    const d0Open = bounds[0]?.open ?? 0
+    const state = (await command({ op: "state" }, chart)).state
+    if (state === null || !sameResolution(state.resolution, "D")) return
+    const read = await command({ op: "readBars", fromSec: d0Open - 200 * 86_400, toSec: (bounds[0]?.close ?? d0Open) }, chart)
+    historyRows = [...read.rows]
+    const last = historyRows.at(-1) ?? null
+    d0Close = last === null ? null : last[4]
+    prefillSwingPlan()
+  }
 
   on("[data-pr-prepare]", async () => {
     if (session === null) return
@@ -689,10 +822,17 @@ export const bindPracticeTab = (root: HTMLElement): void => {
       if (!(right.state?.currentTimeSec != null && right.state.currentTimeSec <= target)) {
         await command({ op: "start", timeMs: start }, 1)
       }
+    } else if (isSwing(session)) {
+      // Daily first: D0 close (plan prefill) and the history for the MAs.
+      await command({ op: "setup", symbol, resolution: "D" }, null)
+      await command({ op: "start", timeMs: start }, null)
+      await readSwingHistory(null)
+      if (!sameResolution(contextRes(), "D")) await command({ op: "resolution", resolution: contextRes() }, null)
     } else {
       await command({ op: "setup", symbol, resolution: contextRes() }, null)
       await command({ op: "start", timeMs: start }, null)
     }
+    if (dual && isSwing(session)) await readSwingHistory(0)
     prepared = true
     previousTime = replay?.currentTimeSec ?? null
     setStatus("준비됨 — 큰 그림을 보고 계획을 잠그세요 (잠그기 전엔 앞으로 진행하지 마세요)", "ready")
@@ -709,11 +849,15 @@ export const bindPracticeTab = (root: HTMLElement): void => {
       const weights = qa<HTMLInputElement>(`[data-pr-${kind}-weight]`)
       return prices.map((input, i) => ({ price: input.value, weight: weights[i]?.value ?? "" }))
     }
+    const swing = isSwing(session)
+    const noStop = swing && selectedStopChoice()?.ratio === null
+    const exitRule = swing ? (exitSelect?.value ?? "fixed") : "fixed"
     const parsed = parsePlan({
       side: choice.side as "long" | "short" | "watch" | "",
       entries: rows("entry"),
-      stop: q<HTMLInputElement>("[data-pr-plan-stop]")?.value ?? "",
+      stop: planStopInput?.value ?? "",
       targets: rows("target"),
+      noStop,
     })
     if (!parsed.ok) {
       setStatus(parsed.error, "warning")
@@ -728,9 +872,10 @@ export const bindPracticeTab = (root: HTMLElement): void => {
       entries: parsed.entries,
       stop: parsed.stop,
       targets: parsed.targets,
-      horizon_days: Number(horizonSelect?.value ?? 0) || null,
+      horizon_days: exitRule === "fixed" ? Number(horizonSelect?.value ?? 0) || null : null,
       decision_resolution: decisionSelect?.value ?? null,
       context_resolution: contextSelect?.value ?? null,
+      ...(swing ? { exit_rule: exitRule, no_stop: noStop && choice.side !== "watch" } : {}),
       tags: [...planTags],
       scenario: scenarioInput?.value.trim() ?? "",
       replay: snapshotOf(state, null),
@@ -739,6 +884,13 @@ export const bindPracticeTab = (root: HTMLElement): void => {
     const after = (await command({ op: "state" }, chartFor("decision"))).state
     previousTime = after?.currentTimeSec ?? previousTime
     await applySession(locked)
+    if (swing && historyRows.length > 0) {
+      // MA history before D0 (+ D0 itself when scoring on daily bars)
+      await applySession(
+        await sessionCall("POST", `/api/practice/sessions/${locked.session_id}/bars`, { resolution: "D", bars: historyRows }),
+      )
+      lastSynced["D"] = historyRows.at(-1)?.[0] ?? 0
+    }
     setStatus(`잠김 — ${resolutionLabel(decisionRes())}에서 진행하며 매매하세요`, "ready")
   })
 
@@ -785,8 +937,50 @@ export const bindPracticeTab = (root: HTMLElement): void => {
     setStatus(`손절 → ${stop}`, "ready")
   })
 
+  const finishSwing = async (): Promise<void> => {
+    if (session === null) return
+    const chart = chartFor("decision")
+    const scoring = scoringResolutionOf(session)
+    const sid = session.session_id
+    let until = Math.max(session.finish_until_s ?? holdEndSec(session), replay?.currentTimeSec ?? 0)
+    let from = readFromSec(session, scoring)
+    fastForwarding = true
+    try {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        await fastForward(until, "평가 기간 끝까지")
+        fastForwarding = true
+        if (replay !== null && !sameResolution(replay.resolution, scoring)) await command({ op: "resolution", resolution: scoring }, chart)
+        setStatus(`${resolutionLabel(scoring)} 읽는 중…`, "unknown")
+        const read = await command({ op: "readBars", fromSec: from, toSec: until }, chart)
+        try {
+          const finished = await sessionCall("POST", `/api/practice/sessions/${sid}/finish`, {
+            resolution: scoring,
+            bars: read.rows,
+            final: attempt === 7,
+          })
+          await applySession(finished)
+          await refreshLines()
+          setStatus(finished.skipped ? "채점 완료 — 건너뜀 판(통계 제외)" : "채점 완료", "ready")
+          return
+        } catch (error) {
+          const next = parseNeedMore(error instanceof Error ? error.message : "")
+          if (next === null) throw error
+          from = (read.rows.at(-1)?.[0] ?? from) + 1
+          until = next
+          setStatus("청산 규칙이 아직 안 끝났습니다 — 더 진행합니다", "unknown")
+        }
+      }
+    } finally {
+      fastForwarding = false
+    }
+  }
+
   on("[data-pr-finish]", async () => {
     if (session === null) return
+    if (isSwing(session)) {
+      await finishSwing()
+      return
+    }
     const bounds = windowBounds(session)
     const holdEnd = holdEndSec(session)
     fastForwarding = true
@@ -845,14 +1039,14 @@ export const bindPracticeTab = (root: HTMLElement): void => {
     }
     try {
       const resumed = await sessionCall("GET", `/api/practice/sessions/${encodeURIComponent(stored)}`)
-      applyPreset(resumed.preset)
+      applyPreset(resumed.preset, resumed.problem.setup ?? null)
       const state = (await sendReplayCommand({ op: "state" }, null)).state
       replay = state
       prepared = state !== null && state.replayStarted && symbolMatches(state.symbol, resumed.problem.tv_symbol)
       previousTime = prepared ? (state?.currentTimeSec ?? null) : null
       const lastBar = resumed.live?.last_bar_time_s ?? null
       if (lastBar !== null) {
-        lastSynced["1"] = lastBar
+        lastSynced[scoringResolutionOf(resumed)] = lastBar
         if (resumed.plan) lastSynced[resumed.plan.decision_resolution] = lastBar
       }
       for (const event of resumed.integrity) sentIntegrity.add(event.code)

@@ -8,12 +8,16 @@ import {
   evaluateTimeChange,
   holdEndSec,
   nextOpenAfter,
+  parseNeedMore,
   parsePlan,
   parsePrice,
+  readFromSec,
   resolutionLabel,
   resolutionSeconds,
   sameResolution,
+  scoringResolutionOf,
   sessionViewSchema,
+  stopPrice,
   symbolMatches,
 } from "../src/practiceModel"
 
@@ -257,5 +261,127 @@ describe("rendering", () => {
     expect(text).toContain("99 반응함")
     expect(text).toContain("계획 70 · 실제 62")
     expect(text).toContain("매수 25% @ 98.5 (수동, 갭)")
+  })
+})
+
+describe("swing", () => {
+  const swingView = (planOverrides: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
+    const base = view()
+    return sessionViewSchema.parse({
+      ...base,
+      style: "swing",
+      preset: { ...base.preset, style: "swing", scoring_resolution: "D", trend_exits: ["ma20", "ma10"], trend_cap_days: 90 },
+      problem: {
+        ...base.problem,
+        style: "swing",
+        setup: {
+          setup: "rsi2",
+          label: "RSI(2) 과매도 반등",
+          conditions: ["RSI(2) 8.0"],
+          backtest: "백테스트: 승률 69%",
+          no_edge: false,
+          default_horizon: 5,
+          recommend_trend_exit: false,
+          reference_rule: "D0 종가 매수",
+          stops: [
+            { key: "none", label: "손절 없음", ratio: null },
+            { key: "atr2", label: "2ATR", ratio: 0.96 },
+          ],
+          stop_note: "",
+          atr_ratio: 0.02,
+          decision_resolutions: ["D"],
+        },
+      },
+      plan: { ...base.plan, style: "swing", horizon_days: 2, decision_resolution: "D", scoring_resolution: "D", ...planOverrides },
+      ...extra,
+    })
+  }
+
+  test("hold end counts D0 as the setup day and daily reads start a day early", () => {
+    const session = swingView()
+    expect(holdEndSec(session)).toBe(OPENS[2]! + 23_400)
+    expect(scoringResolutionOf(session)).toBe("D")
+    expect(readFromSec(session, "D")).toBe(OPEN - DAY)
+    expect(readFromSec(session, "60")).toBe(OPEN)
+  })
+
+  test("stop prefill, no-stop plans and need-more parsing", () => {
+    const choice = swingView().problem.setup?.stops[1]
+    expect(stopPrice(choice, 100)).toBe(96)
+    expect(stopPrice(swingView().problem.setup?.stops[0], 100)).toBeNull()
+    const parsed = parsePlan({ side: "long", entries: [{ price: "100", weight: "100" }], stop: "", targets: [], noStop: true })
+    expect(parsed).toEqual({ ok: true, entries: [{ price: 100, weight: 100 }], stop: null, targets: [] })
+    expect(parsePlan({ side: "long", entries: [{ price: "100", weight: "100" }], stop: "", targets: [] }).ok).toBe(false)
+    expect(parseNeedMore("need_more_bars:1722902400")).toBe(1_722_902_400)
+    expect(parseNeedMore("insufficient_bars")).toBeNull()
+  })
+
+  test("lock check uses D1 open for swing", () => {
+    const context = { phase: "issued" as const, opens: OPENS, resolution: "D", suspended: false, lockWindow: 1 }
+    expect(evaluateTimeChange(null, OPEN + 3_600, context)).toBeNull()
+    expect(evaluateTimeChange(null, OPENS[1]! + 120, context)).toBe("advanced_before_lock")
+  })
+
+  test("score shows the reference rule and luck as luck", () => {
+    const session = swingView(
+      { exit_rule: "ma20", horizon_days: 90 },
+      {
+        phase: "finished",
+        score: {
+          scored_resolution: "D",
+          bar_count: 6,
+          sessions_covered: 6,
+          big_picture: {
+            trend: "up",
+            today: "up",
+            alignment: "aligned",
+            atr_price: 2,
+            d0: { predicted: "up", actual_move_atr: 2, correct: true },
+            followups: [],
+            conclusion_days: 90,
+            conclusion_held: true,
+          },
+          plan_side: "long",
+          execution: {
+            actual_r: 1,
+            plan_r: 0.5,
+            diff_r: 0.5,
+            off_plan_fills: 1,
+            stop_widened: 0,
+            stop_tightened: 0,
+            cancels: 0,
+            hold_sessions: 3,
+            overnight: true,
+            adherent: false,
+            traded: true,
+          },
+          split: null,
+          entry_levels: [],
+          luck: { samples: 1000, plan_percentile: 40, actual_percentile: 70, random_mean_r: 0.1 },
+          live: { ...live, fills: [{ ...live.fills[0]!, source: "rule_exit" }] },
+          day_type: "range",
+          reference: {
+            setup: "rsi2",
+            rule: "D0 종가 매수",
+            entry_price: 100,
+            exit_price: 106,
+            exit_time_s: OPENS[2],
+            exit_reason: "rule_exit",
+            r: 1.5,
+            r_unit: 4,
+            user_r_in_rule_units: 1,
+            diff_r: -0.5,
+            resolved: true,
+          },
+          warnings: [],
+        },
+      },
+    )
+    const text = describeScore(session).join("\n")
+    expect(text).toContain("추세 끝까지 (20일선 종가 이탈), 최대 90거래일")
+    expect(text).toContain("기준 규칙 (D0 종가 매수) +1.50R")
+    expect(text).toContain("차이 -0.50R")
+    expect(text).toContain("운 (무작위 시작 1,000회 대비, 실력 아님)")
+    expect(text).toContain("규칙 청산")
   })
 })

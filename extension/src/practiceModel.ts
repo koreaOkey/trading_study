@@ -25,6 +25,9 @@ const windowSchema = z.object({ day: z.string(), open_utc: z.string(), close_utc
 
 const styleSchema = z.enum(["scalp", "swing"])
 
+// Extension v3 understands the swing flow (server gates swing on it).
+export const CLIENT_VERSION = 3
+
 export const presetSchema = z.object({
   style: styleSchema,
   label: z.string(),
@@ -35,9 +38,34 @@ export const presetSchema = z.object({
   horizons: z.array(z.number()),
   default_horizon: z.number(),
   note: z.string(),
+  trend_exits: z.array(z.string()).optional(),
+  trend_cap_days: z.number().nullable().optional(),
 })
 export const presetsSchema = z.array(presetSchema)
 export type Preset = z.infer<typeof presetSchema>
+
+const stopChoiceSchema = z.object({
+  key: z.enum(["box", "pct8", "atr1", "atr2", "none"]),
+  label: z.string(),
+  ratio: z.number().nullable(),
+})
+export type StopChoice = z.infer<typeof stopChoiceSchema>
+
+const setupInfoSchema = z.object({
+  setup: z.enum(["breakout", "pullback", "rsi2"]),
+  label: z.string(),
+  conditions: z.array(z.string()),
+  backtest: z.string(),
+  no_edge: z.boolean(),
+  default_horizon: z.number(),
+  recommend_trend_exit: z.boolean(),
+  reference_rule: z.string(),
+  stops: z.array(stopChoiceSchema).min(1),
+  stop_note: z.string(),
+  atr_ratio: z.number(),
+  decision_resolutions: z.array(z.string()),
+})
+export type SetupInfo = z.infer<typeof setupInfoSchema>
 
 const problemSchema = z.object({
   problem_id: z.string(),
@@ -49,6 +77,7 @@ const problemSchema = z.object({
   day: z.string(),
   windows: z.array(windowSchema).min(1),
   replay_start_ms: z.number(),
+  setup: setupInfoSchema.nullable().optional(),
 })
 
 const planSchema = z.object({
@@ -63,6 +92,10 @@ const planSchema = z.object({
   horizon_days: z.number(),
   decision_resolution: z.string(),
   context_resolution: z.string(),
+  exit_rule: z.enum(["fixed", "ma20", "ma10"]).optional(),
+  scoring_resolution: z.string().nullable().optional(),
+  risk_unit: z.number().nullable().optional(),
+  no_stop: z.boolean().optional(),
   tags: z.array(z.string()),
   scenario: z.string(),
 })
@@ -71,7 +104,7 @@ const fillSchema = z.object({
   time_s: z.number(),
   price: z.number(),
   units: z.number(),
-  source: z.enum(["plan_entry", "target", "stop", "manual", "hold_end"]),
+  source: z.enum(["plan_entry", "target", "stop", "manual", "hold_end", "rule_exit"]),
   order_id: z.string().nullable(),
   gap: z.boolean(),
 })
@@ -163,6 +196,22 @@ const scoreSchema = z.object({
     .nullable(),
   live: liveSchema,
   day_type: z.string(),
+  reference: z
+    .object({
+      setup: z.string(),
+      rule: z.string(),
+      entry_price: z.number().nullable(),
+      exit_price: z.number().nullable(),
+      exit_time_s: z.number().nullable(),
+      exit_reason: z.string().nullable(),
+      r: z.number().nullable(),
+      r_unit: z.number().nullable(),
+      user_r_in_rule_units: z.number().nullable(),
+      diff_r: z.number().nullable(),
+      resolved: z.boolean(),
+    })
+    .nullable()
+    .optional(),
   warnings: z.array(z.string()),
 })
 
@@ -174,6 +223,7 @@ export const sessionViewSchema = z.object({
   style: styleSchema,
   preset: presetSchema,
   problem: problemSchema,
+  finish_until_s: z.number().nullable().optional(),
   plan: planSchema.nullable(),
   intents: z.array(z.object({ seq: z.number(), kind: z.string(), bar_time_s: z.number() })),
   live: liveSchema.nullable(),
@@ -188,6 +238,7 @@ export const bankSummarySchema = z.object({
   total: z.number(),
   by_market: z.record(z.number()),
   played: z.number(),
+  by_setup: z.record(z.number()).optional(),
 })
 
 export type SessionView = z.infer<typeof sessionViewSchema>
@@ -201,11 +252,40 @@ export const windowBounds = (session: SessionView): { open: number; close: numbe
     close: Math.floor(Date.parse(window.close_utc) / 1000),
   }))
 
-// Close of the last session the plan may hold: D(horizon_days - 1).
+export const isSwing = (session: SessionView): boolean => session.style === "swing"
+
+// Close of the last session the plan may hold. Scalp: D(horizon_days - 1).
+// Swing: D(horizon_days) — D0 is the setup day already on screen.
 export const holdEndSec = (session: SessionView): number => {
   const bounds = windowBounds(session)
   const horizon = session.plan?.horizon_days ?? bounds.length
+  if (isSwing(session)) return bounds[Math.max(1, Math.min(horizon, bounds.length - 1))]?.close ?? 0
   return bounds[Math.max(1, Math.min(horizon, bounds.length)) - 1]?.close ?? 0
+}
+
+// Bars the server scores on ("1" scalp, "D"/"60" swing).
+export const scoringResolutionOf = (session: SessionView): string =>
+  session.plan?.scoring_resolution ?? session.preset.scoring_resolution
+
+// Daily bars may be stamped before the session open (00:00 UTC); read from a
+// day earlier so the D0 bar is included. The server re-stamps them.
+export const readFromSec = (session: SessionView, resolution: string): number => {
+  const open = windowBounds(session)[0]?.open ?? 0
+  return resolutionSeconds(resolution) >= 86_400 ? open - 86_400 : open
+}
+
+export const stopPrice = (choice: StopChoice | undefined, d0Close: number | null): number | null =>
+  choice === undefined || choice.ratio === null || d0Close === null ? null : roundPrice(choice.ratio * d0Close)
+
+export const roundPrice = (value: number): number => {
+  const digits = value >= 1000 ? 0 : value >= 10 ? 2 : 4
+  const factor = 10 ** digits
+  return Math.round(value * factor) / factor
+}
+
+export const parseNeedMore = (message: string): number | null => {
+  const match = /^need_more_bars:(\d+)$/u.exec(message)
+  return match === null ? null : Number(match[1])
 }
 
 export const resolutionLabel = (resolution: string): string => {
@@ -270,6 +350,8 @@ export type TimeCheckContext = {
   readonly opens: readonly number[]
   readonly resolution: string
   readonly suspended: boolean
+  // Window whose open the plan must be locked before (swing: D1).
+  readonly lockWindow?: number
 }
 
 export const evaluateTimeChange = (
@@ -278,9 +360,9 @@ export const evaluateTimeChange = (
   context: TimeCheckContext,
 ): IntegrityCode | null => {
   if (context.suspended || next === null) return null
-  const d0Open = context.opens[0] ?? 0
+  const lockOpen = context.opens[context.lockWindow ?? 0] ?? 0
   if (context.phase === "issued") {
-    return next > d0Open + LOCK_GRACE_SEC ? "advanced_before_lock" : null
+    return next > lockOpen + LOCK_GRACE_SEC ? "advanced_before_lock" : null
   }
   if (previous === null || next === previous) return null
   if (next < previous) return "time_went_backwards"
@@ -315,6 +397,8 @@ export type PlanInput = {
   readonly entries: readonly LevelInput[]
   readonly stop: string
   readonly targets: readonly LevelInput[]
+  // Swing RSI(2): plan without a stop (server sets 1R = 2 ATR).
+  readonly noStop?: boolean
 }
 export type ParsedPlan =
   | {
@@ -348,10 +432,10 @@ export const parsePlan = (input: PlanInput): ParsedPlan => {
   if (entries.length === 0) return { ok: false, error: "진입가를 1개 이상 적으세요" }
   const weightSum = entries.reduce((sum, level) => sum + level.weight, 0)
   if (Math.abs(weightSum - 100) > 0.5) return { ok: false, error: `진입 비중 합이 100%가 아닙니다 (${weightSum}%)` }
-  const stop = parsePrice(input.stop)
-  if (stop === null) return { ok: false, error: "손절가를 적으세요" }
+  const stop = input.noStop === true ? null : parsePrice(input.stop)
+  if (stop === null && input.noStop !== true) return { ok: false, error: "손절가를 적으세요" }
   const sign = input.side === "long" ? 1 : -1
-  if (entries.some((level) => (level.price - stop) * sign <= 0)) {
+  if (stop !== null && entries.some((level) => (level.price - stop) * sign <= 0)) {
     return { ok: false, error: input.side === "long" ? "롱 손절가는 모든 진입가보다 낮아야 합니다" : "숏 손절가는 모든 진입가보다 높아야 합니다" }
   }
   const targets = parseLevels(input.targets)
@@ -387,6 +471,7 @@ const SOURCE_LABEL = {
   stop: "손절",
   manual: "수동",
   hold_end: "보유 끝",
+  rule_exit: "규칙 청산",
 } as const
 const OUTCOME_LABEL = {
   untouched: "안 닿음",
@@ -404,6 +489,14 @@ export const DAY_TYPE_LABEL: Record<string, string> = {
 }
 
 const mark = (value: boolean | null): string => (value === null ? "-" : value ? "✓" : "✗")
+
+export const EXIT_RULE_LABEL = { fixed: "고정 기간", ma20: "추세 끝까지 (20일선 종가 이탈)", ma10: "추세 끝까지 (10일선 종가 이탈)" } as const
+
+export const horizonLabel = (plan: PlanView): string => {
+  const rule = plan.exit_rule ?? "fixed"
+  if (rule !== "fixed") return `${EXIT_RULE_LABEL[rule]}, 최대 ${plan.horizon_days}거래일`
+  return plan.style === "swing" ? `${plan.horizon_days}거래일 보유` : `평가 ${plan.horizon_days}일`
+}
 
 export const describePosition = (live: LiveView): string => {
   const pos = live.position_units
@@ -431,15 +524,18 @@ export const describeScore = (session: SessionView): string[] => {
     `${session.problem.tv_symbol} ${session.problem.day} · ${DAY_TYPE_LABEL[score.day_type] ?? score.day_type}` +
       ` · ${resolutionLabel(score.scored_resolution)} ${score.bar_count}개 (${score.sessions_covered}장)` +
       (session.plan
-        ? ` · 판단 ${resolutionLabel(session.plan.decision_resolution)} · 평가 ${session.plan.horizon_days}일`
+        ? ` · 판단 ${resolutionLabel(session.plan.decision_resolution)} · ${horizonLabel(session.plan)}`
         : ""),
   ]
   if (session.skipped) lines.push("⚠ 건너뜀 — 리플레이 시각 이상으로 누적 통계에서 제외")
   lines.push(
-    `큰 그림 · 오늘 ${TODAY_LABEL[big.d0.predicted]} (${ALIGNMENT_LABEL[big.alignment]}) · ` +
-      `D0 ${mark(big.d0.correct)} ${big.d0.actual_move_atr?.toFixed(2) ?? "-"}ATR` +
-      big.followups.map((call, i) => ` · D${i + 1} ${mark(call.correct)}`).join("") +
-      ` · ${big.conclusion_days}일 결론 ${mark(big.conclusion_held)}`,
+    isSwing(session)
+      ? `큰 그림 · 평가 기간 예상 ${TODAY_LABEL[big.d0.predicted]} (${ALIGNMENT_LABEL[big.alignment]}) · ` +
+          `D0 종가→끝 ${mark(big.d0.correct)} ${big.d0.actual_move_atr?.toFixed(2) ?? "-"}ATR`
+      : `큰 그림 · 오늘 ${TODAY_LABEL[big.d0.predicted]} (${ALIGNMENT_LABEL[big.alignment]}) · ` +
+          `D0 ${mark(big.d0.correct)} ${big.d0.actual_move_atr?.toFixed(2) ?? "-"}ATR` +
+          big.followups.map((call, i) => ` · D${i + 1} ${mark(call.correct)}`).join("") +
+          ` · ${big.conclusion_days}일 결론 ${mark(big.conclusion_held)}`,
   )
   if (score.plan_side === "watch") {
     lines.push(ex.traded ? `관망 계획 · 실제 ${formatR(ex.actual_r)} (계획 밖 체결 ${ex.off_plan_fills})` : "관망 — 매매 없음")
@@ -467,9 +563,20 @@ export const describeScore = (session: SessionView): string[] => {
         ` (ATR ${big.atr_price.toFixed(2)})`,
     )
   }
+  const reference = score.reference ?? null
+  const setup = session.problem.setup ?? null
+  if (reference !== null && setup !== null) {
+    lines.push(`셋업 ${setup.label} · ${setup.backtest}`)
+    lines.push(
+      `기준 규칙 (${reference.rule}) ${formatR(reference.r)}` +
+        (reference.resolved ? "" : " (미결 — 끝까지 못 감)") +
+        ` · 내 결과 (규칙 1R 기준) ${formatR(reference.user_r_in_rule_units)} · 차이 ${formatR(reference.diff_r)}`,
+    )
+  }
   if (score.luck !== null) {
     lines.push(
-      `무작위 1,000회 대비 백분위 · 계획 ${score.luck.plan_percentile?.toFixed(0) ?? "-"} · ` +
+      (isSwing(session) ? "운 (무작위 시작 1,000회 대비, 실력 아님) · " : "무작위 1,000회 대비 백분위 · ") +
+        `계획 ${score.luck.plan_percentile?.toFixed(0) ?? "-"} · ` +
         `실제 ${score.luck.actual_percentile?.toFixed(0) ?? "-"} (무작위 평균 ${formatR(score.luck.random_mean_r)})`,
     )
   }
@@ -485,6 +592,7 @@ const KNOWN_CODES = [
   "entry_weights_must_sum_100",
   "target_weights_over_100",
   "watch_plan_has_orders",
+  "no_stop_plan_has_stop",
 ] as const
 
 export const practiceErrorLabel = (raw: string): string => {
@@ -521,6 +629,14 @@ export const practiceErrorLabel = (raw: string): string => {
       return "계획을 먼저 잠그세요"
     case "style_not_available":
       return "아직 준비 중인 매매 종류입니다"
+    case "client_update_required":
+      return "확장을 업데이트해야 하는 매매 종류입니다"
+    case "exit_rule_not_offered":
+      return "고를 수 없는 청산 방식입니다"
+    case "no_stop_not_offered":
+      return "손절 없는 계획은 스윙 RSI(2)에서만 됩니다"
+    case "no_stop_plan_has_stop":
+      return "손절 없음을 골랐으면 손절가를 비우세요"
     case "horizon_not_offered":
       return "고를 수 없는 평가 기간입니다"
     case "resolution_not_offered":
@@ -528,7 +644,7 @@ export const practiceErrorLabel = (raw: string): string => {
     case "resolution_mismatch":
       return "차트를 판단 봉으로 바꾼 뒤 다시 누르세요"
     case "insufficient_bars":
-      return "D0 1분봉을 충분히 읽지 못했습니다 — 1분봉으로 바꾼 뒤 다시 시도하세요"
+      return "채점할 봉을 충분히 읽지 못했습니다 — 채점 봉으로 바꾼 뒤 다시 시도하세요"
     case "replay_bridge_timeout":
       return "TradingView 응답이 없습니다 — 페이지를 새로고침해 보세요"
     case "tradingview_api_unavailable":
