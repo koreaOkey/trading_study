@@ -14,8 +14,8 @@ for every bar it applies, in order:
    target's units at the target, or at the open when gapped through;
 4. the user's intents recorded on this bar (manual buy/sell at this bar's
    close, cancels, stop moves — order changes act from the next bar);
-5. at the hold-limit bar (D0 last bar or D2 last bar) the rest of the
-   position is closed at that bar's close.
+5. at the hold-limit bar (last bar of session D(horizon_days-1)) the rest
+   of the position is closed at that bar's close.
 
 A bar that touches the stop and a target is resolved stop-first.
 """
@@ -27,7 +27,6 @@ from fractal_journal.practice_models import (
     MAX_POSITION_UNITS,
     Fill,
     FillSource,
-    HoldLimit,
     Intent,
     LiveState,
     PendingOrder,
@@ -41,8 +40,9 @@ from fractal_journal.practice_models import (
 EPSILON = 1e-9
 
 
-def hold_end_seconds(windows: Sequence[SessionWindow], hold: HoldLimit) -> int:
-    window = windows[0] if hold is HoldLimit.SAME_DAY else windows[-1]
+def hold_end_seconds(windows: Sequence[SessionWindow], horizon_days: int) -> int:
+    """Close of the last session the plan may hold: D(horizon_days - 1)."""
+    window = windows[max(1, min(horizon_days, len(windows))) - 1]
     return int(window.close_utc.timestamp())
 
 
@@ -201,6 +201,12 @@ class SimulationInput:
     start_index: int = 0
     # Luck sampling: stop once flat with no pending entry (nothing can change).
     stop_when_flat: bool = False
+    # Seconds per simulated bar (1-minute scoring bars or live decision bars).
+    bar_seconds: int = 60
+    # Intents carry the decision bar's start time; when simulating on finer
+    # bars, an intent acts at the close of the decision bar's last fine bar
+    # (offset = decision seconds - bar seconds; 0 when the sizes match).
+    intent_offset_s: int = 0
 
 
 @dataclass(slots=True)
@@ -306,7 +312,7 @@ def simulate(data: SimulationInput) -> SimulationResult:
         order.active_from = data.start_index
     intents_by_index: dict[int, list[Intent]] = {}
     for intent in sorted(data.intents, key=lambda item: item.seq):
-        index = _index_at_or_before(bars, intent.bar_time_s)
+        index = _index_at_or_before(bars, intent.bar_time_s + data.intent_offset_s)
         if index is not None:
             intents_by_index.setdefault(index, []).append(intent)
     position_by_bar: list[float] = []
@@ -322,9 +328,9 @@ def simulate(data: SimulationInput) -> SimulationResult:
             and not any(o.kind == "entry" for o in book.orders)
         ):
             break
-    # KR's last 1-minute bar is stamped at the close (15:30), US's one minute
+    # KR's last 1-minute bar is stamped at the close (15:30), US's one bar
     # before it (15:59); either counts as the hold-limit bar.
-    hold_ended = bool(bars) and bars[-1].time_s >= data.hold_end_s - 60
+    hold_ended = bool(bars) and bars[-1].time_s >= data.hold_end_s - data.bar_seconds
     if hold_ended and book.position != 0:
         book.trade(bars[-1].time_s, bars[-1].close, -book.position, "hold_end")
         book.orders.clear()

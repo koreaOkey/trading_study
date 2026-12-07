@@ -20,7 +20,6 @@ from fractal_journal.practice_models import (
     DirectionCall,
     ExecutionScore,
     Fill,
-    HoldLimit,
     LevelOutcome,
     LuckScore,
     PlanLevel,
@@ -33,6 +32,7 @@ from fractal_journal.practice_models import (
     SplitScore,
     TodayView,
     TradePlan,
+    resolution_seconds,
 )
 
 LEVEL_TOUCH_ATR = 0.25
@@ -179,17 +179,22 @@ def score_big_picture(
     d0_bars: Sequence[ReplayBar],
     problem: PracticeProblem,
 ) -> BigPictureScore:
+    """D0 from TradingView bars; D1.. from the problem's Yahoo follow-ups.
+
+    Every move is measured from the D0 open in ATR20 units, so the
+    conclusion asks whether the predicted side still held at each close.
+    """
     d0_open = d0_bars[0].open
     atr = problem.atr20_pct / 100.0 * d0_open
-    d0_move = (d0_bars[-1].close - d0_open) / atr
-    follow_moves = [
-        (follow.close / problem.daily_open - 1.0) * 100.0 / problem.atr20_pct
+    d0 = _direction_call(plan.today, (d0_bars[-1].close - d0_open) / atr)
+    followups = tuple(
+        _direction_call(
+            plan.today,
+            (follow.close / problem.daily_open - 1.0) * 100.0 / problem.atr20_pct,
+        )
         for follow in problem.followups
-    ]
-    d0 = _direction_call(plan.today, d0_move)
-    d1 = _direction_call(plan.today, follow_moves[0] if follow_moves else None)
-    d2 = _direction_call(plan.today, follow_moves[1] if len(follow_moves) > 1 else None)
-    calls = [d0.correct, d1.correct, d2.correct]
+    )
+    calls = [d0.correct, *(call.correct for call in followups)]
     held = None if None in calls else all(call is True for call in calls)
     return BigPictureScore(
         trend=plan.trend,
@@ -197,9 +202,9 @@ def score_big_picture(
         alignment=plan.alignment,
         atr_price=round(atr, 6),
         d0=d0,
-        d1=d1,
-        d2=d2,
-        three_day_held=held,
+        followups=followups,
+        conclusion_days=len(calls),
+        conclusion_held=held,
     )
 
 
@@ -287,8 +292,9 @@ def simulate_luck(
     for _ in range(samples):
         start = rng.randrange(0, d0_count)
         shift = bars[start].open - reference
-        # Same deadline as the real plan: D0 close (same-day) or D2 close.
-        end = d0_count - 1 if plan.hold is HoldLimit.SAME_DAY else len(bars) - 1
+        # Same deadline as the real plan: ``bars`` is already clipped to the
+        # plan's hold end (last bar of session D(horizon_days - 1)).
+        end = len(bars) - 1
         shifted = plan.model_copy(
             update={
                 "entries": _shift(plan.entries, shift),
@@ -359,7 +365,16 @@ def score_session(
     session: PracticeSession,
     bars: Sequence[ReplayBar],
     scored_at: datetime,
+    scored_resolution: str = "1",
 ) -> SessionScore:
+    """Score on ``bars`` of ``scored_resolution`` (scalp: 1-minute bars).
+
+    When the decision bars are coarser (5/15 minute), each intent acts at the
+    close of the last 1-minute bar inside its decision bar, so manual fills
+    keep the "close of the bar I clicked on" price while stops/targets are
+    resolved minute by minute. Scoring on decision bars themselves (fallback)
+    keeps the stop-first rule inside a bar.
+    """
     plan = session.plan
     problem = session.problem
     if plan is None:
@@ -370,12 +385,23 @@ def score_session(
         message = "no_d0_bars"
         raise ValueError(message)
     warnings: list[str] = []
-    hold_end = hold_end_seconds(problem.windows, plan.hold)
-    actual = simulate(SimulationInput(plan, session.intents, bars, hold_end))
+    hold_end = hold_end_seconds(problem.windows, plan.horizon_days)
+    bar_seconds = resolution_seconds(scored_resolution)
+    offset = max(0, resolution_seconds(plan.decision_resolution) - bar_seconds)
+    actual = simulate(
+        SimulationInput(
+            plan,
+            session.intents,
+            bars,
+            hold_end,
+            bar_seconds=bar_seconds,
+            intent_offset_s=offset,
+        ),
+    )
     if not actual.live.hold_ended:
         warnings.append("hold_end_not_reached")
     plan_result = (
-        simulate(SimulationInput(plan, (), bars, hold_end))
+        simulate(SimulationInput(plan, (), bars, hold_end, bar_seconds=bar_seconds))
         if plan.side is not PlanSide.WATCH
         else None
     )
@@ -397,7 +423,10 @@ def score_session(
             actual_percentile=_percentile(actual_r, samples),
             random_mean_r=round(sum(samples) / len(samples), 4),
         )
+    if scored_resolution != "1":
+        warnings.append(f"scored_on_{scored_resolution}_bars_stop_first")
     return SessionScore(
+        scored_resolution=scored_resolution,
         bar_count=len(bars),
         sessions_covered=len(
             {window_index(problem.windows, b.time_s) for b in bars} - {None},

@@ -52,6 +52,8 @@ from fractal_journal.practice_models import (
     PlanCreate,
     PracticeSessionView,
     PracticeStats,
+    PracticeStyle,
+    StylePreset,
 )
 from fractal_journal.practice_service import PracticeError, PracticeService
 from fractal_journal.practice_store import (
@@ -714,6 +716,7 @@ class PracticeSessionCreate(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
     market: MarketChoice = "any"
+    style: PracticeStyle = PracticeStyle.SCALP
 
 
 def _install_practice_error_handlers(app: FastAPI) -> None:
@@ -742,16 +745,21 @@ def _install_practice_error_handlers(app: FastAPI) -> None:
         return JSONResponse(status_code=exc.status, content={"detail": exc.code})
 
 
-def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
-    """Replay trading practice — stored apart from captures (practice_replay)."""
+def _register_practice_read_routes(app: FastAPI, services: AppServices) -> None:
     practice = services.practice_service
-    _install_practice_error_handlers(app)
+
+    @app.get("/api/practice/styles")
+    def practice_styles(
+        _: Annotated[None, Depends(_check_auth(services))],
+    ) -> tuple[StylePreset, ...]:
+        return practice.presets()
 
     @app.get("/api/practice/bank")
     def practice_bank(
         _: Annotated[None, Depends(_check_auth(services))],
+        style: PracticeStyle = PracticeStyle.SCALP,
     ) -> BankSummary:
-        return practice.bank_summary()
+        return practice.bank_summary(style)
 
     @app.get("/api/practice/stats")
     def practice_stats(
@@ -759,12 +767,19 @@ def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
     ) -> PracticeStats:
         return practice.stats()
 
+
+def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
+    """Replay trading practice — stored apart from captures (practice_replay)."""
+    practice = services.practice_service
+    _install_practice_error_handlers(app)
+    _register_practice_read_routes(app, services)
+
     @app.post("/api/practice/sessions", status_code=status.HTTP_201_CREATED)
     def create_practice_session(
         payload: PracticeSessionCreate,
         _: Annotated[None, Depends(_check_write_auth(services))],
     ) -> PracticeSessionView:
-        return practice.view(practice.create_session(payload.market))
+        return practice.view(practice.create_session(payload.market, payload.style))
 
     @app.get("/api/practice/sessions/{session_id}")
     def get_practice_session(

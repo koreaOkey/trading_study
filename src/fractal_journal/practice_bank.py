@@ -30,6 +30,7 @@ from fractal_journal.practice_models import (
     Market,
     MarketChoice,
     PracticeProblem,
+    PracticeStyle,
     PublicProblem,
     SessionWindow,
 )
@@ -44,7 +45,8 @@ DEFAULT_MIN_RANGE_ATR = 2.5
 DEFAULT_PER_DAY_CAP = 3
 # ETFs move less than single stocks; a separate cap keeps them in the bank.
 DEFAULT_ETF_PER_DAY_CAP = 1
-# One problem spans D0 (the big-move day) through D2: three trading days.
+# Scalp problems span D0 (the big-move day) through D2 so the longest scalp
+# horizon (3 trading days, STYLE_PRESETS) fits.
 FOLLOW_DAYS = 2
 
 # KR sessions that do not open at 09:00 (first trading day of the year and the
@@ -266,6 +268,7 @@ def to_problem(candidate: Candidate) -> PracticeProblem:
     return PracticeProblem(
         problem_id=f"{market}-{code}-{candidate.bar.day.isoformat()}",
         market=market,
+        style=PracticeStyle.SCALP,
         kind="etf" if instrument.kind == "etf" else "stock",
         tv_symbol=instrument.tv_symbol,
         yahoo_symbol=instrument.yahoo_symbol,
@@ -295,6 +298,7 @@ def to_public(problem: PracticeProblem) -> PublicProblem:
         problem_id=problem.problem_id,
         market=problem.market,
         kind=problem.kind,
+        style=problem.style,
         tv_symbol=problem.tv_symbol,
         name=problem.name,
         day=problem.day,
@@ -345,13 +349,18 @@ class FileProblemBank:
             self._mtime = mtime
         return self._cache
 
-    def summary(self, played: int) -> BankSummary:
+    def summary(
+        self,
+        played: int,
+        style: PracticeStyle = PracticeStyle.SCALP,
+    ) -> BankSummary:
         try:
             bank = self.load()
         except BankUnavailableError:
             return BankSummary(
                 available=False,
                 generated_at_utc=None,
+                style=style,
                 total=0,
                 by_market={},
                 by_kind={},
@@ -361,14 +370,16 @@ class FileProblemBank:
             )
         by_market: dict[str, int] = defaultdict(int)
         by_kind: dict[str, int] = defaultdict(int)
-        for problem in bank.problems:
+        problems = [p for p in bank.problems if p.style is style]
+        for problem in problems:
             by_market[problem.market] += 1
             by_kind[problem.kind] += 1
-        days = [problem.day for problem in bank.problems]
+        days = [problem.day for problem in problems]
         return BankSummary(
-            available=True,
+            available=bool(problems),
             generated_at_utc=bank.generated_at_utc,
-            total=len(bank.problems),
+            style=style,
+            total=len(problems),
             by_market=dict(by_market),
             by_kind=dict(by_kind),
             first_day=min(days) if days else None,
@@ -382,6 +393,7 @@ def pick_problem(
     market: MarketChoice,
     exclude_ids: frozenset[str],
     rng: random.Random,
+    style: PracticeStyle = PracticeStyle.SCALP,
 ) -> PracticeProblem | None:
     """Random draw of an unplayed problem.
 
@@ -390,7 +402,7 @@ def pick_problem(
     """
     pools: dict[str, list[PracticeProblem]] = defaultdict(list)
     for problem in problems:
-        if problem.problem_id not in exclude_ids:
+        if problem.problem_id not in exclude_ids and problem.style is style:
             pools[problem.market].append(problem)
     if market == "any":
         markets = sorted(name for name, pool in pools.items() if pool)

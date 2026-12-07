@@ -7,7 +7,6 @@ from fractal_journal.practice_models import (
     Alignment,
     DailySummary,
     DayType,
-    HoldLimit,
     Intent,
     PlanLevel,
     PlanSide,
@@ -70,7 +69,7 @@ def plan(  # noqa: PLR0913
     entries: tuple[tuple[float, float], ...] = ((100.0, 100.0),),
     stop: float | None = 99.0,
     targets: tuple[tuple[float, float], ...] = (),
-    hold: HoldLimit = HoldLimit.THREE_DAYS,
+    horizon_days: int = 3,
     today: TodayView = TodayView.UP,
 ) -> TradePlan:
     watch = side is PlanSide.WATCH
@@ -86,7 +85,7 @@ def plan(  # noqa: PLR0913
         targets=()
         if watch
         else tuple(PlanLevel(price=p, weight=w) for p, w in targets),
-        hold=hold,
+        horizon_days=horizon_days,
         tags=("지지 반등",),
         scenario="",
         replay_time_s=OPENS[0] - 1,

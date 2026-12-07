@@ -1,7 +1,6 @@
 import pytest
 
 from fractal_journal.practice_models import (
-    HoldLimit,
     PlanSide,
     ReplayBar,
     TodayView,
@@ -88,9 +87,12 @@ def test_big_picture_three_day_conclusion_uses_followups() -> None:
     score = score_session(session(trade_plan, (), bars), bars, NOW)
     big = score.big_picture
     assert big.d0.correct is True
-    assert big.d1.actual_move_atr == pytest.approx(1.0)  # 102/100 - 1 = 2 % / 2 %
-    assert big.d2.actual_move_atr == pytest.approx(1.5)
-    assert big.three_day_held is True
+    assert big.followups[0].actual_move_atr == pytest.approx(
+        1.0
+    )  # 102/100 - 1 = 2 % / 2 %
+    assert big.followups[1].actual_move_atr == pytest.approx(1.5)
+    assert big.conclusion_days == 3
+    assert big.conclusion_held is True
     assert big.alignment == "aligned"
 
 
@@ -111,7 +113,7 @@ def test_luck_is_reproducible_and_bounded() -> None:
         entries=((99.5, 100.0),),
         stop=99.0,
         targets=((101.0, 100.0),),
-        hold=HoldLimit.SAME_DAY,
+        horizon_days=1,
     )
     down = [
         (100 - i * 0.02, 100 - i * 0.02 + 0.05, 100 - i * 0.02 - 0.05, 100 - i * 0.02)

@@ -61,9 +61,64 @@ class PlanSide(StrEnum):
     WATCH = "watch"
 
 
-class HoldLimit(StrEnum):
-    SAME_DAY = "same_day"
-    THREE_DAYS = "three_days"
+class PracticeStyle(StrEnum):
+    SCALP = "scalp"
+    SWING = "swing"
+
+
+def resolution_seconds(resolution: str) -> int:
+    """TradingView resolution → seconds (minutes as digits, D/W suffixes)."""
+    value = resolution.strip().upper()
+    if value.isdigit():
+        return int(value) * 60
+    amount = int(value[:-1]) if value[:-1].isdigit() else 1
+    unit = value[-1:] if value else "D"
+    return amount * (7 * 86_400 if unit == "W" else 86_400)
+
+
+class StylePreset(BaseModel):
+    """Per-style settings (12/7 user decision); only enabled styles are issued."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    style: PracticeStyle
+    label: str
+    enabled: bool
+    # bars the user trades on (first = default); fills are still scored on
+    # ``scoring_resolution`` bars whenever the replay revealed them.
+    decision_resolutions: tuple[str, ...]
+    # bars for the big-picture step (first = default)
+    context_resolutions: tuple[str, ...]
+    scoring_resolution: str
+    horizons: tuple[int, ...]  # evaluation lengths offered, in trading days
+    default_horizon: int
+    note: str = ""
+
+
+STYLE_PRESETS: dict[PracticeStyle, StylePreset] = {
+    PracticeStyle.SCALP: StylePreset(
+        style=PracticeStyle.SCALP,
+        label="단타",
+        enabled=True,
+        decision_resolutions=("1", "5", "15"),
+        context_resolutions=("240", "60"),
+        scoring_resolution="1",
+        horizons=(1, 3),
+        default_horizon=3,
+    ),
+    PracticeStyle.SWING: StylePreset(
+        style=PracticeStyle.SWING,
+        label="스윙",
+        enabled=False,
+        decision_resolutions=("60", "240", "D"),
+        # Placeholders until the user decides (swing practice survey pending):
+        context_resolutions=("D", "W"),
+        scoring_resolution="60",
+        horizons=(5, 10, 20),
+        default_horizon=10,
+        note="준비 중 — 평가 기간 미정, 60분 리플레이는 2020-03까지 확인",
+    ),
+}
 
 
 class Alignment(StrEnum):
@@ -108,14 +163,16 @@ class PracticeProblem(BaseModel):
     yahoo_symbol: str = Field(min_length=1, max_length=32)
     name: str = Field(default="", max_length=80)
     day: date
-    windows: tuple[SessionWindow, ...] = Field(min_length=3, max_length=3)
+    style: PracticeStyle = PracticeStyle.SCALP
+    # Regular-session windows D0..D(n-1); n = the style's longest horizon.
+    windows: tuple[SessionWindow, ...] = Field(min_length=1, max_length=260)
     # Hidden (server-only) daily context; Yahoo prices used only as ratios.
     atr20_pct: float = Field(gt=0)
     range_atr: float = Field(ge=0)
     excursion_atr: float = Field(ge=0)
     day_type: DayType
     daily_open: float = Field(gt=0)
-    followups: tuple[DailySummary, ...] = Field(min_length=2, max_length=2)
+    followups: tuple[DailySummary, ...] = Field(default=(), max_length=259)
 
 
 class PublicProblem(BaseModel):
@@ -126,6 +183,7 @@ class PublicProblem(BaseModel):
     problem_id: str
     market: Market
     kind: Literal["stock", "etf"]
+    style: PracticeStyle
     tv_symbol: str
     name: str
     day: date
@@ -177,7 +235,9 @@ class PlanCreate(BaseModel):
     entries: tuple[PlanLevel, ...] = Field(default=(), max_length=3)
     stop: float | None = Field(default=None, gt=0)
     targets: tuple[PlanLevel, ...] = Field(default=(), max_length=2)
-    hold: HoldLimit = HoldLimit.THREE_DAYS
+    horizon_days: int | None = Field(default=None, ge=1, le=260)
+    decision_resolution: str | None = Field(default=None, max_length=8)
+    context_resolution: str | None = Field(default=None, max_length=8)
     tags: tuple[str, ...] = Field(default=(), max_length=12)
     scenario: str = Field(default="", max_length=300)
     replay: ReplaySnapshot
@@ -223,7 +283,10 @@ class TradePlan(BaseModel):
     entries: tuple[PlanLevel, ...]
     stop: float | None
     targets: tuple[PlanLevel, ...]
-    hold: HoldLimit
+    style: PracticeStyle = PracticeStyle.SCALP
+    horizon_days: int = Field(ge=1)
+    decision_resolution: str = "1"
+    context_resolution: str = "240"
     tags: tuple[str, ...]
     scenario: str
     replay_time_s: int
@@ -265,6 +328,8 @@ class Intent(BaseModel):
 class BarsUpload(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
+    # "1" (scoring bars) or the plan's decision resolution (live-only bars)
+    resolution: str = Field(default="1", max_length=8)
     # [time_s, open, high, low, close, volume|None] 1-minute bars revealed by
     # TradingView replay (D0..D2 regular sessions; others are dropped).
     bars: tuple[tuple[float, float, float, float, float, float | None], ...] = Field(
@@ -376,9 +441,11 @@ class BigPictureScore(BaseModel):
     alignment: Alignment
     atr_price: float
     d0: DirectionCall
-    d1: DirectionCall
-    d2: DirectionCall
-    three_day_held: bool | None
+    # D1.. calls from the problem's daily follow-ups (scalp: D1, D2)
+    followups: tuple[DirectionCall, ...]
+    # Did D0..D(n) all keep the predicted direction? (scalp: 3-day conclusion)
+    conclusion_days: int
+    conclusion_held: bool | None
 
 
 class SplitScore(BaseModel):
@@ -422,6 +489,7 @@ class SessionScore(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
     score_version: str = PRACTICE_SCORE_VERSION
+    scored_resolution: str = "1"
     bar_count: int
     sessions_covered: int
     big_picture: BigPictureScore
@@ -445,10 +513,14 @@ class PracticeSession(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
     created_at_utc: datetime
     phase: SessionPhase
+    style: PracticeStyle = PracticeStyle.SCALP
     problem: PracticeProblem
     plan: TradePlan | None = None
     intents: tuple[Intent, ...] = ()
+    # Scoring-resolution bars (scalp: 1 minute), authoritative at finish.
     bars: tuple[tuple[int, float, float, float, float, float | None], ...] = ()
+    # Decision-resolution bars (5/15 minute) for the live view only.
+    live_bars: tuple[tuple[int, float, float, float, float, float | None], ...] = ()
     integrity: tuple[IntegrityEvent, ...] = ()
     score: SessionScore | None = None
     finished_at_utc: datetime | None = None
@@ -479,6 +551,8 @@ class PracticeSessionView(BaseModel):
     session_id: str
     evidence_origin: str
     phase: SessionPhase
+    style: PracticeStyle
+    preset: StylePreset
     problem: PublicProblem
     plan: TradePlan | None
     intents: tuple[Intent, ...]
@@ -498,20 +572,23 @@ class GroupStats(BaseModel):
     total_r: float
 
 
-class PracticeStats(BaseModel):
+class StyleStats(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
+    style: PracticeStyle
     sessions_finished: int
     sessions_skipped: int
     sessions_watch: int
-    legacy_v1_sessions: int
     overall: GroupStats
     plan_overall: GroupStats
     aligned: GroupStats
     counter: GroupStats
     no_alignment: GroupStats
-    same_day: GroupStats
+    same_session: GroupStats
     overnight: GroupStats
+    by_horizon: dict[str, GroupStats]
+    by_decision_resolution: dict[str, GroupStats]
+    by_context_resolution: dict[str, GroupStats]
     by_hold_sessions: dict[str, GroupStats]
     adherent: GroupStats
     deviated: GroupStats
@@ -519,9 +596,18 @@ class PracticeStats(BaseModel):
     by_market: dict[str, GroupStats]
     by_day_type: dict[str, GroupStats]
     d0_accuracy: float | None
-    three_day_held_rate: float | None
+    conclusion_held_rate: float | None
     entry_level_hit_rate: float | None
     mean_luck_percentile: float | None
+
+
+class PracticeStats(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    sessions_finished: int
+    sessions_skipped: int
+    legacy_v1_sessions: int
+    by_style: dict[str, StyleStats]
 
 
 class BankSummary(BaseModel):
@@ -529,6 +615,7 @@ class BankSummary(BaseModel):
 
     available: bool
     generated_at_utc: str | None
+    style: PracticeStyle
     total: int
     by_market: dict[str, int]
     by_kind: dict[str, int]

@@ -6,7 +6,7 @@ from fractal_journal.practice_engine import (
     plan_r_unit,
     simulate,
 )
-from fractal_journal.practice_models import HoldLimit, PlanSide, ReplayBar
+from fractal_journal.practice_models import PlanSide, ReplayBar
 from practice_fixtures import (
     OPENS,
     WINDOWS,
@@ -17,7 +17,7 @@ from practice_fixtures import (
     plan,
 )
 
-THREE_DAY_END = hold_end_seconds(WINDOWS, HoldLimit.THREE_DAYS)
+THREE_DAY_END = hold_end_seconds(WINDOWS, 3)
 
 
 def run(trade_plan, bars, intents=(), hold_end=THREE_DAY_END):  # noqa: ANN001, ANN201
@@ -116,10 +116,10 @@ def test_cancelled_entry_never_fills() -> None:
 
 
 def test_hold_limit_closes_rest_at_last_bar() -> None:
-    same_day = plan(entries=((100.0, 100.0),), stop=95.0, hold=HoldLimit.SAME_DAY)
+    same_day = plan(entries=((100.0, 100.0),), stop=95.0, horizon_days=1)
     bars = [*day_bars(0, [(100, 100.1, 99.9, 100), *flat(3, 101)]), last_bar_of_day(0)]
     bars[-1] = ReplayBar(time_s=bars[-1].time_s, open=102, high=102, low=102, close=102)
-    end = hold_end_seconds(WINDOWS, HoldLimit.SAME_DAY)
+    end = hold_end_seconds(WINDOWS, 1)
     live = run(same_day, [*bars, *day_bars(1, flat(3, 90))], hold_end=end).live
     assert live.hold_ended
     assert live.fills[-1].source == "hold_end"
