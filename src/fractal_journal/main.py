@@ -83,6 +83,7 @@ from fractal_journal.security import require_token
 from fractal_journal.server_replay import (
     CHART_RESOLUTIONS,
     ChartBars,
+    DrawingsDoc,
     ServerIntentCreate,
     ServerPlanCreate,
     ServerReplay,
@@ -973,6 +974,16 @@ def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
         since: int | None = None,
     ) -> ChartBars:
         return replay.chart(replay.get(session_id), res, since=since)
+
+    @app.get("/api/practice/server/sessions/{session_id}/drawings")
+    def server_drawings(session_id: str, _: Annotated[None, read]) -> DrawingsDoc:
+        return replay.drawings(session_id)
+
+    @app.put("/api/practice/server/sessions/{session_id}/drawings")
+    def server_save_drawings(
+        session_id: str, payload: DrawingsDoc, _: Annotated[None, write]
+    ) -> DrawingsDoc:
+        return replay.save_drawings(session_id, payload)
 
     @app.get("/api/practice/server/sessions/{session_id}/profile")
     def server_profile(

@@ -112,6 +112,7 @@ interface Prefs {
   maskSymbol: boolean;
   maskDate: boolean;
   maskPrice: string;
+  size: number; // sheet-row 매수·매도 fraction
 }
 
 const PREFS_KEY = "trfj.prefs";
@@ -129,6 +130,7 @@ const DEFAULT_PREFS: Prefs = {
   maskSymbol: false,
   maskDate: false,
   maskPrice: "crypto",
+  size: 0.25,
 };
 
 export function prefs(): Prefs {
@@ -141,4 +143,18 @@ export function prefs(): Prefs {
 
 export function savePrefs(patch: Partial<Prefs>): void {
   localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs(), ...patch }));
+}
+
+/** Pane height split [price, volume, RSI] kept per device after dragging a separator. */
+export function paneSplit(): number[] | null {
+  try {
+    const v = JSON.parse(localStorage.getItem("trfj.panes") ?? "null") as unknown;
+    return Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number" && x > 0) ? (v as number[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePaneSplit(split: number[]): void {
+  localStorage.setItem("trfj.panes", JSON.stringify(split.map((x) => Math.round(x * 1000) / 1000)));
 }

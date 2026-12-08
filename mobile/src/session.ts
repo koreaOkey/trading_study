@@ -8,6 +8,9 @@ import { ChartView, type Marker } from "./chart";
 import { h, prefs, put, savePrefs, seg, signedR, toast, toggle, tone } from "./dom";
 import { Indicators } from "./indicators";
 import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
+import { DrawLayer, type Drawing } from "./drawings";
+
+const barSeconds = (res: string): number => (res === "W" ? 7 * 86_400 : res === "D" ? 86_400 : Number(res) * 60);
 import {
   MAX_ENTRIES,
   MAX_TARGETS,
@@ -153,10 +156,18 @@ export class SessionScreen {
       h("button", { type: "button", title: "가장 최근 봉으로 이동", onclick: () => this.cv.latest() }, "최근 봉으로 ⇥"),
     );
     this.header = h("header", { class: "top" });
-    this.panel = h("aside", { class: "panel" });
-    put(this.root, 
-      h("div", { class: "sess" }, this.header, h("div", { class: "stage" }, box, this.planbar, this.tools, this.menu), this.panel),
-    );
+    this.overlay = h("div", { class: "ovl" });
+    this.pop = h("div", { class: "pop", hidden: true });
+    this.fsbar = h("div", { class: "fsbar" });
+    this.sheetRow = h("div", { class: "sheet-row" });
+    this.sheetBody = h("div", { class: "sheet-body" });
+    const grab = h("button", { type: "button", class: "grab", "aria-label": "패널 펼치기·접기", onclick: () => this.setSheet(!this.sheetOpen) });
+    this.panel = h("aside", { class: "panel" }, grab, this.sheetRow, this.sheetBody);
+    this.swipe(grab);
+    this.swipe(this.sheetRow);
+    const stage = h("div", { class: "stage" }, box, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar);
+    this.sess = h("div", { class: "sess" }, this.header, stage, h("div", { class: "sheet-space" }), this.panel);
+    put(this.root, this.sess);
     this.cv = new ChartView(box, layer, bubble, future, {
       describe: (line, raw, origin) => {
         if (!line.plan && !this.ordersOpen()) {
@@ -181,7 +192,19 @@ export class SessionScreen {
       if (p.lo == null || p.step == null || p.poc == null || !p.bars) return null;
       return { lo: this.space.disp(p.lo), step: this.space.disp(p.step), rows: p.rows, poc: p.poc };
     };
-    this.cv.onData = (data) => this.ind.update(data);
+    this.draw = new DrawLayer(this.cv.chart, this.cv.candles, box, stage, {
+      disp: (real) => this.space.disp(real),
+      real: (disp) => this.space.real(disp),
+      fmt: (disp) => this.space.fmt(disp),
+      onChange: (list) => this.saveDrawings(list),
+      lock: (on) => this.cv.lock(on),
+    });
+    this.cv.snap = (y) => this.draw.snap(y);
+    this.cv.onData = (data) => {
+      this.ind.update(data);
+      this.draw.setData(data, barSeconds(this.res));
+    };
+    void this.loadDrawings();
     document.addEventListener("pointerdown", this.closeMenu);
   }
 
@@ -197,7 +220,143 @@ export class SessionScreen {
 
   private readonly closeMenu = (e: PointerEvent): void => {
     if (!this.menu.hidden && !this.menu.contains(e.target as Node)) this.menu.hidden = true;
+    const t = e.target as HTMLElement;
+    if (!this.pop.hidden && !this.pop.contains(t) && !t.closest(".pill")) this.pop.hidden = true;
   };
+
+  // ── sheet, full screen, popovers ──────────────────────────────────────────
+  private sess!: HTMLElement;
+  private overlay!: HTMLElement;
+  private pop!: HTMLElement;
+  private popKind = "";
+  private fsbar!: HTMLElement;
+  private sheetRow!: HTMLElement;
+  private sheetBody!: HTMLElement;
+  private sheetOpen = false;
+  private sheetPhase = "";
+  private fs = false;
+  private draw!: DrawLayer;
+
+  private setSheet(open: boolean): void {
+    this.sheetOpen = open;
+    this.panel.classList.toggle("open", open);
+  }
+
+  /** Swipe the sheet row up to open, down to close (a tap on the grab toggles). */
+  private swipe(el: HTMLElement): void {
+    let start: { y: number; id: number } | null = null;
+    el.addEventListener("pointerdown", (e) => {
+      if ((e.target as HTMLElement).closest(".btn")) return;
+      start = { y: e.clientY, id: e.pointerId };
+    });
+    el.addEventListener("pointerup", (e) => {
+      if (!start || start.id !== e.pointerId) return;
+      const dy = e.clientY - start.y;
+      start = null;
+      if (dy < -24) this.setSheet(true);
+      else if (dy > 24) this.setSheet(false);
+    });
+    el.addEventListener("pointercancel", () => (start = null));
+  }
+
+  private toggleFull(): void {
+    this.fs = !this.fs;
+    this.sess.classList.toggle("fs", this.fs);
+    this.pop.hidden = true;
+    const doc = document as Document & { webkitFullscreenElement?: Element };
+    try {
+      if (this.fs && !document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => undefined);
+      else if (!this.fs && (document.fullscreenElement || doc.webkitFullscreenElement)) void document.exitFullscreen?.().catch(() => undefined);
+    } catch {
+      // not supported (iPhone Safari): the in-page full screen still applies
+    }
+    this.renderFsbar();
+  }
+
+  private renderFsbar(): void {
+    const s = this.view.session;
+    const trading = s.phase === "trading" && !this.view.server.at_end;
+    put(
+      this.fsbar,
+      trading ? h("button", { type: "button", class: "pri", onclick: () => this.stepOne() }, "한 봉 ▶") : null,
+      trading ? h("button", { type: "button", onclick: () => void this.toggleAuto() }, this.auto ? "⏸" : "⏩") : null,
+      h("button", { type: "button", "aria-label": "전체 화면 끝", onclick: () => this.toggleFull() }, "⤡"),
+    );
+  }
+
+  private openPop(kind: string): void {
+    if (!this.pop.hidden && this.popKind === kind) {
+      this.pop.hidden = true;
+      return;
+    }
+    this.popKind = kind;
+    this.renderPop();
+    this.pop.hidden = false;
+  }
+
+  private renderPop(): void {
+    const item = (label: string, fn: () => void, cls = "") =>
+      h("button", { type: "button", class: `item ${cls}`, onclick: () => ((this.pop.hidden = true), fn()) }, label);
+    if (this.popKind === "ind") {
+      put(this.pop, h("span", { class: "k" }, "지표"), this.ind.chips());
+      return;
+    }
+    const n = this.draw.drawings.length;
+    put(
+      this.pop,
+      h("span", { class: "k" }, "그리기 · 손가락 위쪽 십자선으로 점을 찍습니다"),
+      item("피보나치 되돌림 (점 2개)", () => this.draw.start("fib")),
+      item("평행 채널 (기준선 2점 + 폭)", () => this.draw.start("channel")),
+      h(
+        "button",
+        { type: "button", class: "item", onclick: () => ((this.draw.magnet = !this.draw.magnet), this.renderPop()) },
+        `봉 고가·저가 자석: ${this.draw.magnet ? "켬" : "끔"}`,
+      ),
+      n ? item(`전체 지우기 (${n}개)`, () => this.draw.clear(), "danger") : null,
+    );
+  }
+
+  // ── drawings: server (판 기록) when the backend has the route, else this device ──
+  private drawServer = true;
+  private drawTimer = 0;
+
+  private drawKey(): string {
+    return `trfj.draw.${this.id}`;
+  }
+
+  private localDrawings(): Drawing[] {
+    try {
+      const v = JSON.parse(localStorage.getItem(this.drawKey()) ?? "[]") as unknown;
+      return Array.isArray(v) ? (v as Drawing[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async loadDrawings(): Promise<void> {
+    const local = this.localDrawings();
+    let list = local;
+    try {
+      const doc = await api<{ drawings: Drawing[] }>("GET", `/sessions/${this.id}/drawings`);
+      list = doc.drawings.length || !local.length ? doc.drawings : local;
+      if (!doc.drawings.length && local.length) this.saveDrawings(local);
+    } catch {
+      this.drawServer = false; // older backend: keep them on this device
+    }
+    if (!this.destroyed) this.draw.set(list);
+  }
+
+  private saveDrawings(list: Drawing[]): void {
+    localStorage.setItem(this.drawKey(), JSON.stringify(list));
+    if (!this.pop.hidden && this.popKind === "draw") this.renderPop();
+    if (!this.drawServer) return;
+    window.clearTimeout(this.drawTimer);
+    this.drawTimer = window.setTimeout(() => {
+      api("PUT", `/sessions/${this.id}/drawings`, { drawings: list }).catch(() => {
+        this.drawServer = false;
+      });
+    }, 400);
+  }
 
   private masked(): { symbol: boolean; date: boolean } {
     const o = this.view.session.server_options;
@@ -577,7 +736,8 @@ export class SessionScreen {
     const problem = draftProblem(draft);
     if (problem) {
       toast(problem);
-      this.panel.scrollTo({ top: 0, behavior: "smooth" });
+      this.setSheet(true);
+      this.sheetBody.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
     const payload = draftPayload(draft, this.space, this.view.session.preset.trend_cap_days);
@@ -656,34 +816,30 @@ export class SessionScreen {
       this.planbar.hidden = false;
       put(
         this.planbar,
-        h("span", {}, h("b", {}, "매매 시작"), " · 첫 봉을 넘겨야 주문", h("span", { class: "long" }, "을 옮길 수 있습니다")),
-        h("button", { type: "button", class: "btn pri", onclick: () => this.stepOne() }, "한 봉 ▶"),
+        h("span", {}, h("b", {}, "매매 시작"), " · 첫 봉(한 봉 ▶)을 넘겨야 주문", h("span", { class: "long" }, "을 옮길 수 있습니다")),
       );
       return;
     }
     const issued = s.phase === "issued" && !!this.draft;
     this.planbar.hidden = !issued;
     if (!issued || !this.draft) return;
-    const problem = draftProblem(this.draft);
     put(
       this.planbar,
-      h("span", {}, h("b", {}, "계획 중"), " · ", h("span", { class: "long" }, "아직 시작 전, "), "체결 없음"),
-      h(
-        "button",
-        {
-          type: "button",
-          class: `btn pri${problem ? " dim" : ""}`,
-          title: problem ?? "",
-          onclick: () => this.lockPlan(),
-        },
-        "계획 잠금 → 매매 시작",
-      ),
+      h("span", {}, h("b", {}, "계획 중"), " · ", h("span", { class: "long" }, "아직 시작 전, "), "체결 없음 · 잠그면 매매 시작"),
     );
   }
 
   private refresh(): void {
     this.drawState();
     this.renderPlanBar();
+    const phase = this.view.session.phase;
+    if (phase !== this.sheetPhase) {
+      // plan and score need the sheet; trading starts with the chart
+      this.sheetPhase = phase;
+      this.setSheet(phase !== "trading");
+    }
+    this.renderRow();
+    this.renderFsbar();
     this.renderHeader();
     const s = this.view.session;
     if (s.phase === "issued") this.renderPlan();
@@ -701,33 +857,26 @@ export class SessionScreen {
     const leader =
       s.leader && !mask.symbol && p.market !== "crypto" ? `${s.leader.theme_label} ${s.leader.rank}위` : null;
     const style = s.style === "scalp" ? "단타" : "스윙";
-    put(this.header, 
-      h(
-        "div",
-        { class: "top-row" },
-        h("button", { type: "button", class: "back", "aria-label": "처음 화면", onclick: () => this.goHome() }, "‹"),
-        h(
-          "div",
-          { class: "title" },
-          h("b", {}, title),
-          h(
-            "span",
-            { class: "meta" },
-            [style, MARKET_LABEL[p.market], leader, this.space.masked ? "가격 가림" : null]
-              .filter(Boolean)
-              .join(" · "),
-          ),
-        ),
-        h("span", { class: "cursor", title: "지금 시각" }, this.cursorLabel(s.cursor_s)),
-      ),
-      seg(
-        this.view.server.chart_resolutions.map((r) => [r, RES_LABEL[r] ?? r] as const),
-        this.res,
-        (r) => void this.changeRes(r),
-        { small: true },
-      ),
-      this.ind.chips(),
+    const meta = [style, MARKET_LABEL[p.market], leader, this.space.masked ? "가격 가림" : null].filter(Boolean).join(" · ");
+    const pill = (label: string, title: string, fn: () => void, on = false) =>
+      h("button", { type: "button", class: `pill${on ? " on" : ""}`, title, "aria-label": title, onclick: fn }, label);
+    put(
+      this.header,
+      h("button", { type: "button", class: "back", "aria-label": "처음 화면", onclick: () => this.goHome() }, "‹"),
+      h("div", { class: "title" }, h("b", {}, title), h("span", { class: "meta" }, meta)),
+      h("span", { class: "cursor", title: "지금 시각" }, this.cursorLabel(s.cursor_s)),
+      pill("⚙", "지표 켜고 끄기", () => this.openPop("ind")),
+      pill("✎", "그리기: 피보나치·평행 채널", () => this.openPop("draw"), this.draw?.placing),
+      pill("⤢", "전체 화면", () => this.toggleFull()),
     );
+    const res = seg(
+      this.view.server.chart_resolutions.map((r) => [r, RES_LABEL[r] ?? r] as const),
+      this.res,
+      (r) => void this.changeRes(r),
+      { small: true },
+    );
+    put(this.overlay, res);
+    if (!this.pop.hidden && this.popKind === "ind") this.renderPop();
   }
 
   private section(title: string, ...children: (HTMLElement | string | null | false)[]): HTMLElement {
@@ -786,7 +935,7 @@ export class SessionScreen {
     );
     const atr = this.atr();
     const problem = draftProblem(d);
-    put(this.panel, 
+    put(this.sheetBody, 
       this.section(
         "계획",
         h(
@@ -904,6 +1053,54 @@ export class SessionScreen {
     );
   }
 
+  /** One row under the chart: summary + the buttons used every bar. */
+  private renderRow(): void {
+    const s = this.view.session;
+    const live = s.live;
+    if (s.phase === "issued") {
+      const problem = this.draft ? draftProblem(this.draft) : null;
+      put(
+        this.sheetRow,
+        h("span", { class: "sum" }, h("b", {}, "계획 중"), " · 체결 없음", h("br", {}), problem ?? "준비됨"),
+        h("button", { type: "button", class: `btn pri${problem ? " dim" : ""}`, onclick: () => this.lockPlan() }, "계획 잠금 → 매매 시작"),
+      );
+      return;
+    }
+    if (s.phase === "trading") {
+      const done = this.view.server.at_end;
+      const size = prefs().size;
+      const held = live && live.position_units !== 0 && live.average_price != null;
+      put(
+        this.sheetRow,
+        h(
+          "span",
+          { class: "sum" },
+          h("b", {}, `보유 ${pct(Math.abs(live?.position_units ?? 0))}`),
+          held ? ` · ${this.space.fmt(this.space.disp(live.average_price as number))}` : "",
+          h("br", {}),
+          h("span", { class: tone(live?.unrealized_r) }, signedR(live?.unrealized_r ?? 0, 1)),
+          " · 실현 ",
+          h("span", { class: tone(live?.realized_r) }, signedR(live?.realized_r ?? 0, 1)),
+        ),
+        h("button", { type: "button", class: "btn pri", disabled: done, onclick: () => this.stepOne() }, "한 봉 ▶"),
+        h(
+          "button",
+          { type: "button", class: `btn${this.auto ? " on" : ""}`, "aria-label": this.auto ? "멈춤" : "빨리 감기", disabled: done && !this.auto, onclick: () => void this.toggleAuto() },
+          this.auto ? "⏸" : "⏩",
+        ),
+        h("button", { type: "button", class: "btn buy", disabled: done, onclick: () => this.intent({ kind: "buy", fraction: size }) }, `매수 ${pct(size)}`),
+        h("button", { type: "button", class: "btn sell", disabled: done, onclick: () => this.intent({ kind: "sell", fraction: size }) }, `매도 ${pct(size)}`),
+      );
+      return;
+    }
+    const ex = s.score?.execution;
+    put(
+      this.sheetRow,
+      h("span", { class: "sum" }, "실제 ", h("b", { class: tone(ex?.actual_r) }, signedR(ex?.actual_r)), h("br", {}), "계획대로 ", h("b", { class: tone(ex?.plan_r) }, signedR(ex?.plan_r))),
+      h("button", { type: "button", class: "btn", onclick: () => this.goHome() }, "처음 화면"),
+    );
+  }
+
   private renderTrading(): void {
     const s = this.view.session;
     const live = s.live;
@@ -915,7 +1112,13 @@ export class SessionScreen {
     const pending = live?.pending ?? [];
     const crypto = s.problem.market === "crypto";
     const daily = isDaily(s.plan?.decision_resolution ?? "");
-    put(this.panel, 
+    const stops = [
+      "체결되면",
+      p.near ? "선 가까이" : null,
+      !crypto && !daily && p.newDay ? "새 장" : null,
+      crypto && !daily && p.cryptoStop ? CRYPTO_STOPS.find(([k]) => k === p.cryptoStop)?.[1] : null,
+    ].filter(Boolean);
+    put(this.sheetBody, 
       h(
         "div",
         { class: "stats" },
@@ -924,40 +1127,24 @@ export class SessionScreen {
         stat("평가", signedR(live?.unrealized_r ?? 0, 1), tone(live?.unrealized_r)),
         stat("실현", signedR(live?.realized_r ?? 0, 1), tone(live?.realized_r)),
       ),
-      // Phone: step + buy/sell stay in the first screenful; settings and lists below.
+      done ? h("p", { class: "warn small" }, "평가 기간이 끝났습니다. 판 끝내기로 채점하세요.") : null,
       this.section(
-        `진행 · ${RES_LABEL[s.plan?.decision_resolution ?? ""] ?? ""}봉 단위`,
-        h(
-          "div",
-          { class: "row" },
-          h("button", { type: "button", class: "btn pri", disabled: done, onclick: () => this.stepOne() }, "한 봉 ▶"),
-          h(
-            "button",
-            { type: "button", class: `btn${this.auto ? " on" : ""}`, disabled: done && !this.auto, onclick: () => void this.toggleAuto() },
-            this.auto ? "멈춤 ⏸" : "빨리 감기 ⏩",
-          ),
+        `매수·매도 비중 · ${RES_LABEL[s.plan?.decision_resolution ?? ""] ?? ""}봉 단위`,
+        seg(
+          [
+            ["0.25", "25%"],
+            ["0.5", "50%"],
+            ["1", "100%"],
+          ],
+          String(p.size),
+          (v) => (savePrefs({ size: Number(v) }), this.refresh()),
         ),
-        done ? h("p", { class: "warn small" }, "평가 기간이 끝났습니다. 판 끝내기로 채점하세요.") : null,
-        h(
-          "div",
-          { class: "trade" },
-          ...(["buy", "sell"] as const).map((side) =>
-            h(
-              "div",
-              { class: "row" },
-              ...[0.25, 0.5, 1].map((f) =>
-                h(
-                  "button",
-                  { type: "button", class: `btn ${side}`, disabled: done, onclick: () => this.intent({ kind: side, fraction: f }) },
-                  `${side === "buy" ? "매수" : "매도"} ${pct(f)}`,
-                ),
-              ),
-            ),
-          ),
-        ),
+        h("p", { class: "muted small" }, "아래 줄의 매수·매도가 이 비중으로 지금 봉 종가에 체결됩니다."),
       ),
-      this.section(
-        "빨리 감기",
+      h(
+        "details",
+        { class: "gear" },
+        h("summary", {}, `⚙ 빨리 감기 · ${SPEEDS[p.speed]?.label ?? ""} · 멈춤: ${stops.join("·")}`),
         seg(
           Object.entries(SPEEDS).map(([k, v]) => [k, v.label] as const),
           p.speed,
@@ -984,7 +1171,7 @@ export class SessionScreen {
       ),
       this.section(
         "주문",
-        h("p", { class: "muted small" }, "매수·매도 버튼은 지금 봉 종가로 체결. 차트를 길게 누르면 그 가격에 지정가, 선을 끌어 옮기거나 현재가 너머로 놓으면 바로 체결."),
+        h("p", { class: "muted small" }, "차트를 길게 누르면 그 가격에 지정가, 선을 끌어 옮기거나 현재가 너머로 놓으면 바로 체결."),
         pending.length || live?.stop != null
           ? h(
               "ul",
@@ -1031,7 +1218,7 @@ export class SessionScreen {
         : null;
     const big3 = (label: string, value: string, cls = "") =>
       h("div", { class: "stat" }, h("span", {}, label), h("b", { class: cls }, value));
-    put(this.panel, 
+    put(this.sheetBody, 
       this.section(
         "채점",
         h(

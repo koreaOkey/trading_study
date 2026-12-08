@@ -19,6 +19,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 
+import { savePaneSplit } from "./dom";
 import type { DragText, Line } from "./orders";
 
 export interface ChartHooks {
@@ -82,6 +83,12 @@ export class ChartView {
    * pans prices vertically once autoscale is off, so the first vertical drag turns it off). */
   private pan: { pointer: number; x: number; y: number; from: number; to: number; on: boolean } | null = null;
   private readonly touches = new Set<number>();
+  /** Drawing tool placing/moving a point: no panning, no long press. */
+  private locked = false;
+  /** Order lines snap to a drawing level near the finger (display price). */
+  snap: ((y: number) => number | null) | null = null;
+  private readonly grips: HTMLElement[] = [];
+  private gripDrag: { index: number; pointer: number; y: number; heights: number[] } | null = null;
   /** Called after bars change (indicators hook in here). */
   onData: ((data: CandlestickData<Time>[]) => void) | null = null;
 
@@ -100,7 +107,8 @@ export class ChartView {
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
         fontSize: 11,
         attributionLogo: true, // TradingView attribution (Apache-2.0 NOTICE)
-        panes: { separatorColor: css("--line") },
+        // Our own 24px grips resize the panes (bigger touch target, split saved per device).
+        panes: { separatorColor: css("--line"), enableResize: false },
       },
       grid: {
         vertLines: { color: css("--grid") },
@@ -357,7 +365,7 @@ export class ChartView {
     if (!drag || e.pointerId !== drag.pointer) return;
     const rect = this.box.getBoundingClientRect();
     const y = e.clientY - rect.top;
-    const raw = this.candles.coordinateToPrice(y);
+    const raw = this.snap?.(y) ?? this.candles.coordinateToPrice(y);
     if (raw == null) return;
     const text = this.hooks.describe(drag.handle.line, raw, drag.origin);
     drag.last = text;
@@ -417,9 +425,23 @@ export class ChartView {
     return x > rect.width - axis ? "price" : "plot";
   }
 
+  lock(on: boolean): void {
+    this.locked = on;
+    this.pan = null;
+    this.axisDrag = null;
+    this.pressEnd();
+    // The drawing tool draws its own crosshair above the finger: hide the chart's.
+    this.chart.applyOptions(
+      on
+        ? { handleScroll: false, handleScale: false, crosshair: { mode: CrosshairMode.Hidden } }
+        : { handleScroll: SCROLL, handleScale: SCALE, crosshair: { mode: CrosshairMode.Normal } },
+    );
+  }
+
   private axisStart(e: PointerEvent): void {
     if (e.pointerType === "mouse") return;
     this.touches.add(e.pointerId);
+    if (this.locked) return;
     if (this.touches.size > 1) {
       this.pan = null; // pinch
       return;
@@ -478,7 +500,7 @@ export class ChartView {
 
   /** Double tap on an axis puts it back (Lightweight Charts does this for mouse only). */
   private tapEnd(e: PointerEvent): void {
-    if (e.pointerType === "mouse") return;
+    if (e.pointerType === "mouse" || this.locked) return;
     const zone = this.zone(e.clientX, e.clientY);
     const now = performance.now();
     const prev = this.lastTap;
@@ -517,7 +539,7 @@ export class ChartView {
   }
 
   private pressStart(e: PointerEvent): void {
-    if ((e.target as HTMLElement).closest(".handle")) return;
+    if (this.locked || (e.target as HTMLElement).closest(".handle, .grip")) return;
     if (e.pointerType === "mouse") return; // right click opens the menu
     this.pressEnd();
     const { clientX: x, clientY: y } = e;
@@ -551,6 +573,62 @@ export class ChartView {
     this.hooks.onLongPress(price, clientX, clientY);
   }
 
+  /** Separator grips: drag to give the volume/RSI panes more or less height. */
+  private placeGrips(axis: number): void {
+    const panes = this.chart.panes();
+    while (this.grips.length < panes.length - 1) {
+      const index = this.grips.length + 1;
+      const grip = document.createElement("div");
+      grip.className = "grip";
+      grip.setAttribute("aria-label", "칸 높이 조절");
+      grip.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.lock(true);
+        this.gripDrag = { index, pointer: e.pointerId, y: e.clientY, heights: this.chart.panes().map((p) => p.getHeight()) };
+        try {
+          grip.setPointerCapture(e.pointerId);
+        } catch {
+          // best effort
+        }
+      });
+      grip.addEventListener("pointermove", (e) => this.gripMove(e));
+      const end = (e: PointerEvent) => {
+        if (!this.gripDrag || e.pointerId !== this.gripDrag.pointer) return;
+        this.gripDrag = null;
+        this.lock(false);
+        savePaneSplit(this.chart.panes().map((p) => p.getStretchFactor()));
+      };
+      grip.addEventListener("pointerup", end);
+      grip.addEventListener("pointercancel", end);
+      this.layer.append(grip);
+      this.grips.push(grip);
+    }
+    let y = 0;
+    this.grips.forEach((grip, i) => {
+      const above = panes[i];
+      grip.hidden = !panes[i + 1];
+      if (!above || grip.hidden) return;
+      y += above.getHeight() + (i > 0 ? 1 : 0);
+      grip.style.top = `${y}px`;
+      grip.style.right = `${axis + 8}px`;
+    });
+  }
+
+  private gripMove(e: PointerEvent): void {
+    const g = this.gripDrag;
+    if (!g || e.pointerId !== g.pointer) return;
+    const dy = e.clientY - g.y;
+    const heights = [...g.heights];
+    const above = heights[g.index - 1] ?? 0;
+    const below = heights[g.index] ?? 0;
+    const min = 36;
+    const move = Math.max(min - above, Math.min(below - min, dy));
+    heights[g.index - 1] = above + move;
+    heights[g.index] = below - move;
+    this.chart.panes().forEach((p, i) => p.setStretchFactor(Math.max(1, heights[i] ?? 1)));
+  }
+
   private frame(): void {
     let axis = 56;
     let timeAxis = 28;
@@ -560,6 +638,7 @@ export class ChartView {
     } catch {
       // chart not laid out yet
     }
+    this.placeGrips(axis);
     const paneHeight = this.chart.panes()[0]?.getHeight() ?? this.box.clientHeight - timeAxis;
     // Chips closer than one chip height are staggered sideways (small phones).
     const placed: { y: number; right: number; width: number }[] = [];

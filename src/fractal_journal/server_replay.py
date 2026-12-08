@@ -25,6 +25,7 @@ from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -201,6 +202,30 @@ class VolumeProfile(BaseModel):
     poc: int | None
     bars: int  # bars used
     source: str  # "1m" / "1d" (Yahoo daily feed: no minutes)
+
+
+class DrawingAnchor(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    t: int  # real unix seconds
+    p: float = Field(gt=0)  # real price (not the masked display price)
+
+
+class Drawing(BaseModel):
+    """A chart drawing kept with the 판 (phone, iPad and review show the same)."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]+$")
+    kind: Literal["fib", "channel"]
+    pts: tuple[DrawingAnchor, ...] = Field(min_length=2, max_length=3)
+    extend: bool = False
+
+
+class DrawingsDoc(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    drawings: tuple[Drawing, ...] = Field(default=(), max_length=60)
 
 
 PROFILE_MAX_SPAN_S = 400 * DAY_S
@@ -665,6 +690,26 @@ class ServerReplay:
         if session.feed != "server":
             raise PracticeError(PracticeErrorCode.NOT_TRADING, "not_server_feed")
         return session
+
+    # ── drawings (stored beside the session file, never read by scoring) ─────
+    def _drawings_path(self, session_id: str) -> Path:
+        return self.store.directory.parent / "server_drawings" / f"{session_id}.json"
+
+    def drawings(self, session_id: str) -> DrawingsDoc:
+        self.get(session_id)
+        path = self._drawings_path(session_id)
+        if not path.exists():
+            return DrawingsDoc()
+        return DrawingsDoc.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def save_drawings(self, session_id: str, doc: DrawingsDoc) -> DrawingsDoc:
+        self.get(session_id)
+        path = self._drawings_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(doc.model_dump_json(), encoding="utf-8")
+        tmp.replace(path)
+        return doc
 
     def decision_resolutions(self, session: PracticeSession) -> tuple[str, ...]:
         problem = session.problem

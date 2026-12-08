@@ -20,7 +20,7 @@ import type { CanvasRenderingTarget2D } from "fancy-canvas";
 
 import { ema, ichimoku, rsi, sma, volumeProfile, vwma, type Profile, type Series } from "./calc";
 import { css } from "./chart";
-import { h, prefs, savePrefs, toggle } from "./dom";
+import { h, paneSplit, prefs, savePrefs, toggle } from "./dom";
 import type { Market } from "./types";
 
 const SHIFT = 25; // Ichimoku displacement 26 → plotted 25 bars ahead / behind
@@ -385,10 +385,13 @@ export class Indicators {
         title: "",
       }),
     );
+    // Lower panes start small (the price pane is what matters); the user can
+    // drag the separators (ChartView grips) and the split is kept per device.
+    const saved = paneSplit();
     const panes = this.chart.panes();
-    panes[0]?.setStretchFactor(window.innerWidth < 760 ? 4 : 3);
-    panes[1]?.setStretchFactor(0.8);
-    panes[2]?.setStretchFactor(0.9);
+    panes[0]?.setStretchFactor(saved?.[0] ?? (window.innerWidth < 760 ? 6 : 4.5));
+    panes[1]?.setStretchFactor(saved?.[1] ?? 0.7);
+    panes[2]?.setStretchFactor(saved?.[2] ?? 0.8);
     return { volume, volumeMa, rsi: rsiLine, rsiMa, bands };
   }
 

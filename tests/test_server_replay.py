@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from fractal_journal.config import Settings
 from fractal_journal.main import create_app
@@ -19,6 +20,7 @@ from fractal_journal.practice_service import PracticeError, PracticeService
 from fractal_journal.practice_store import FilePracticeStore
 from fractal_journal.provider import FixtureOhlcvProvider
 from fractal_journal.server_replay import (
+    DrawingsDoc,
     ServerIntentCreate,
     ServerPlanCreate,
     ServerReplay,
@@ -269,6 +271,13 @@ def test_api_routes_are_added_and_old_ones_unchanged(tmp_path: Path) -> None:
     assert step.status_code == 409
     listing = client.get("/api/practice/server/sessions", headers=HEADERS)
     assert [s["session_id"] for s in listing.json()] == [sid]
+    url = f"/api/practice/server/sessions/{sid}/drawings"
+    assert client.get(url, headers=HEADERS).json() == {"drawings": []}
+    fib = {"id": "d1", "kind": "fib", "pts": [{"t": 1, "p": 2.0}, {"t": 5, "p": 3.0}], "extend": False}
+    saved = client.put(url, json={"drawings": [fib]}, headers=HEADERS)
+    assert saved.status_code == 200, saved.text
+    assert client.get(url, headers=HEADERS).json()["drawings"][0]["id"] == "d1"
+    assert client.put(url, json={"drawings": [fib]}).status_code == 401
 
 
 def test_profile_uses_minutes_up_to_the_cursor(replay: ServerReplay) -> None:
@@ -288,3 +297,24 @@ def test_profile_uses_minutes_up_to_the_cursor(replay: ServerReplay) -> None:
     d0 = replay.profile(replay.get(sid), _open_s(), _open_s() + 86_400)
     assert d0.bars == 30
     assert d0.lo == pytest.approx(_price(30 * 1440 + 29) - 0.05)  # D0 low so far
+
+
+def test_drawings_round_trip_beside_the_session(replay: ServerReplay) -> None:
+    sid = _lock(replay)
+    assert replay.drawings(sid).drawings == ()
+    doc = DrawingsDoc.model_validate(
+        {
+            "drawings": [
+                {"id": "d1", "kind": "fib", "pts": [{"t": _open_s() - 3600, "p": 95.0}, {"t": _open_s() - 60, "p": 99.0}]},
+                {"id": "d2", "kind": "channel", "pts": [{"t": 1, "p": 1.0}, {"t": 2, "p": 2.0}, {"t": 3, "p": 1.5}], "extend": True},
+            ]
+        }
+    )
+    replay.save_drawings(sid, doc)
+    again = replay.drawings(sid)
+    assert [d.id for d in again.drawings] == ["d1", "d2"]
+    assert again.drawings[1].extend
+    # scoring never sees them: the session file is unchanged by drawings
+    assert replay.get(sid).session_id == sid
+    with pytest.raises(ValidationError):
+        DrawingsDoc.model_validate({"drawings": [{"id": "x", "kind": "fib", "pts": [{"t": 1, "p": 1.0}]}]})
