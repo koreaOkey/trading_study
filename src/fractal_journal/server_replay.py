@@ -1111,7 +1111,7 @@ class ServerReplay:
                     StepRequest(n=n, until=payload.until, res=payload.res),
                 )
             except PracticeError as error:
-                body = json.dumps({"code": error.code.value})
+                body = json.dumps({"code": str(error.code)})
                 yield f"event: error\ndata: {body}\n\n"
                 return
             sent += n

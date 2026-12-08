@@ -559,3 +559,14 @@ def test_play_streams_only_revealed_bars(replay: ServerReplay) -> None:
         assert all(b["time"] < e["session"]["cursor_s"] for b in bars)
     # the server cursor is exactly where the last event left it
     assert replay.get(sid).cursor_s == cursors[-1]
+
+
+def test_play_on_a_finished_session_sends_an_error_event(replay: ServerReplay) -> None:
+    from fractal_journal import server_replay as sr
+
+    sid = _lock(replay)
+    replay.finish(sid)
+    chunks = list(replay.play(sid, sr.PlayRequest()))
+    assert len(chunks) == 1
+    assert chunks[0].startswith("event: error\ndata: ")
+    assert "session_finished" in chunks[0]
