@@ -3,13 +3,15 @@
 import type { CandlestickData, Time, UTCTimestamp } from "lightweight-charts";
 import { TickMarkType } from "lightweight-charts";
 
-import { ApiError, api, apiBlobUrl, message } from "./api";
+import { ApiError, api, apiBlobUrl, message, offline, stream } from "./api";
 import { ChartView, type Marker } from "./chart";
 import { h, prefs, put, savePrefs, seg, signedR, toast, toastAction, toggle, tone } from "./dom";
 import { Indicators } from "./indicators";
 import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
 import { DrawLayer, type Drawing } from "./drawings";
 import { headline } from "./verdict";
+import { startNew } from "./newgame";
+import { guideSeen, showGuide } from "./guide";
 import { newTicket, renderLists, renderTicket, type Body, type TicketContext, type TicketState } from "./ticket";
 import { rebuildTimeline, thumbnail, VIEW_LABEL, ViewRecorder, type ViewItem, type ViewKind, type ViewSnap } from "./views";
 
@@ -148,6 +150,7 @@ export class SessionScreen {
     if (s.phase === "issued") this.draft = this.initialDraft();
     this.refresh();
     if (s.phase === "finished") void this.loadTimeline();
+    if (s.phase !== "finished" && !guideSeen()) showGuide();
     if (s.phase === "issued" && this.draft && this.draft.trend == null) {
       const big = this.bigRes();
       if (big) void this.viewRes(big, `큰 흐름 보기 · ${RES_LABEL[big] ?? big}봉 (큰 흐름·오늘을 고르면 판단 봉으로)`);
@@ -160,6 +163,7 @@ export class SessionScreen {
     const layer = h("div", { class: "layer" });
     const bubble = h("div", { class: "bubble", hidden: true });
     box.append(future, layer, bubble);
+    this.banner = h("div", { class: "reconn", hidden: true, role: "status" }, "다시 연결 중…");
     this.menu = h("div", { class: "menu", hidden: true, role: "menu" });
     this.planbar = h("div", { class: "planbar", hidden: true });
     this.tools = h(
@@ -188,8 +192,11 @@ export class SessionScreen {
     this.sheetDrag(grab);
     this.sheetDrag(this.sheetRow);
     window.addEventListener("resize", this.onResize);
+    document.addEventListener("visibilitychange", this.onVisible);
+    document.addEventListener("keydown", this.onKey);
+    window.addEventListener("online", this.onVisible);
     this.progressEl = h("div", { class: "progress", role: "progressbar", "aria-label": "판 진행" });
-    const stage = (this.stageEl = h("div", { class: "stage" }, box, this.progressEl, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar));
+    const stage = (this.stageEl = h("div", { class: "stage" }, box, this.progressEl, this.banner, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar));
     this.sess = h("div", { class: "sess" }, this.header, stage, h("div", { class: "sheet-space" }), this.panel);
     put(this.root, this.sess);
     this.cv = new ChartView(box, layer, bubble, future, {
@@ -248,7 +255,45 @@ export class SessionScreen {
     this.cv?.destroy();
     document.removeEventListener("pointerdown", this.closeMenu);
     window.removeEventListener("resize", this.onResize);
+    document.removeEventListener("visibilitychange", this.onVisible);
+    document.removeEventListener("keydown", this.onKey);
+    window.removeEventListener("online", this.onVisible);
+    this.playAbort?.abort();
+    this.releaseWake();
   }
+
+  /** §10 item 16: iPad·keyboard — Space 한 봉, P 재생/멈춤, B/S 주문표, F 다음 체결까지, Esc 닫기. */
+  private readonly onKey = (e: KeyboardEvent): void => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.closest("input, textarea, select, [contenteditable]") || document.querySelector(".modal-back"))) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (key === "Escape") {
+      if (!this.menu.hidden) this.menu.hidden = true;
+      else if (this.sheetState > 0) this.setSheet(0);
+      else return;
+      e.preventDefault();
+      return;
+    }
+    const s = this.view.session;
+    if (s.phase !== "trading" || this.view.server.at_end) return;
+    const acts: Record<string, () => void> = {
+      " ": () => this.stepOne(),
+      p: () => void this.toggleAuto(),
+      b: () => this.openTicket("buy"),
+      s: () => this.openTicket("sell"),
+      f: () => this.stepToFill(),
+      // Korean keyboard layout: the same keys
+      ㅔ: () => void this.toggleAuto(),
+      ㅠ: () => this.openTicket("buy"),
+      ㄴ: () => this.openTicket("sell"),
+      ㄹ: () => this.stepToFill(),
+    };
+    const act = acts[key];
+    if (!act) return;
+    e.preventDefault();
+    act();
+  };
 
   private readonly closeMenu = (e: PointerEvent): void => {
     if (!this.menu.hidden && !this.menu.contains(e.target as Node)) this.menu.hidden = true;
@@ -1051,6 +1096,10 @@ export class SessionScreen {
   // ── requests ─────────────────────────────────────────────────────────────
   private run<T>(fn: () => Promise<T>): Promise<T | null> {
     const next = this.queue.then(fn).catch((error: unknown) => {
+      if (offline(error)) {
+        this.reconnect();
+        return null;
+      }
       toast(message(error));
       return null;
     });
@@ -1508,7 +1557,23 @@ export class SessionScreen {
   private stopAuto(): void {
     if (!this.auto) return;
     this.auto = false;
+    this.playAbort?.abort();
+    this.releaseWake();
     this.record("auto_stop");
+    this.refresh();
+  }
+
+  /** The play ended by itself (fill, session end, …): log why, stop. */
+  private endAuto(result: StepResult | null): void {
+    this.auto = false;
+    this.releaseWake();
+    if (result) {
+      const crypto = this.view.session.problem.market === "crypto";
+      const key = crypto && result.stopped_by === "session_end" ? "day_end" : result.stopped_by;
+      this.pushLog(STOP_TEXT[key] ?? key);
+      this.record("auto_stop", `빨리 감기 멈춤 · ${STOP_TEXT[key] ?? key}`);
+    }
+    if (result?.server.at_end && result.stopped_by !== "end") this.pushLog(STOP_TEXT.end ?? "");
     this.refresh();
   }
 
@@ -1520,6 +1585,8 @@ export class SessionScreen {
     this.auto = true;
     this.record("auto_start", `빨리 감기 시작 · ${speedKey() === "normal" ? `${prefs().mult || 1}×` : SPEEDS[speedKey()]?.label ?? ""}`);
     this.refresh();
+    void this.holdWake();
+    if (speedKey() !== "jump" && this.streamOk && (await this.playStream())) return;
     while (this.auto) {
       // Read every round: the multiplier can change while playing.
       const key = speedKey();
@@ -1529,19 +1596,139 @@ export class SessionScreen {
       const result = await this.run(() => this.step(n, this.until(), mult > 1 ? speed.delay : 0));
       if (!this.auto) break;
       if (!result || result.stopped_by !== "n" || result.server.at_end) {
-        this.auto = false;
-        if (result) {
-          const crypto = this.view.session.problem.market === "crypto";
-          const key = crypto && result.stopped_by === "session_end" ? "day_end" : result.stopped_by;
-          this.pushLog(STOP_TEXT[key] ?? key);
-          this.record("auto_stop", `빨리 감기 멈춤 · ${STOP_TEXT[key] ?? key}`);
-        }
-        if (result?.server.at_end && result.stopped_by !== "end") this.pushLog(STOP_TEXT.end ?? "");
-        this.refresh();
+        this.endAuto(result);
         break;
       }
       if (mult === 1) await sleep(speed.delay);
     }
+  }
+
+  // ── §10 item 14: 배속 streamed by the server ─────────────────────────────
+  private streamOk = true;
+  private playAbort: AbortController | null = null;
+
+  /** false = the backend has no /play (old server): use the step loop. */
+  private async playStream(): Promise<boolean> {
+    let last: StepResult | null = null;
+    while (this.auto) {
+      const key = speedKey();
+      const mult = key === "slow" ? 1 / 3 : prefs().mult || 1;
+      const abort = (this.playAbort = new AbortController());
+      let restart = false;
+      try {
+        const job = this.queue.then(async () => {
+          for await (const r of stream<StepResult>(`/sessions/${this.id}/play`, { mult, until: this.until(), res: this.res }, abort.signal)) {
+            last = r;
+            // e2e: bars streamed / events (speed check)
+            const w = window as unknown as { __trfjPlay?: { bars: number; events: number } };
+            w.__trfjPlay = { bars: (w.__trfjPlay?.bars ?? 0) + r.moved_bars, events: (w.__trfjPlay?.events ?? 0) + 1 };
+            this.merge(r.chart);
+            this.apply({ session: r.session, server: r.server });
+            if (!this.auto) {
+              abort.abort();
+              break;
+            }
+            const now = speedKey() === "slow" ? 1 / 3 : prefs().mult || 1;
+            if (now !== mult) {
+              restart = true;
+              abort.abort();
+              break;
+            }
+          }
+        });
+        this.queue = job.catch(() => undefined);
+        await job;
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+          this.streamOk = false;
+          return false;
+        }
+        if (abort.signal.aborted) {
+          // paused (or a new multiplier): the server may have moved one more frame
+          await this.run(() => this.resync());
+          if (restart) continue;
+          return true;
+        }
+        if (offline(error)) {
+          this.auto = false;
+          this.releaseWake();
+          this.reconnect();
+          return true;
+        }
+        toast(message(error));
+        this.endAuto(null);
+        return true;
+      }
+      if (restart || !this.auto) await this.run(() => this.resync());
+      if (restart) continue;
+      if (!this.auto) return true;
+      const result = last as StepResult | null;
+      if (result && (result.stopped_by !== "n" || result.server.at_end)) {
+        this.endAuto(result);
+        return true;
+      }
+      // the stream ended without a stop reason (30 min cap): go on
+    }
+    return true;
+  }
+
+  /** Put the screen back on the server's state (after a pause or a reconnect). */
+  private async resync(): Promise<void> {
+    const before = this.view.session.cursor_s;
+    const view = await api<ServerView>("GET", `/sessions/${this.id}`);
+    if (view.session.cursor_s !== before) {
+      this.apply(view);
+      await this.loadChart();
+    } else this.apply(view);
+    this.refresh();
+  }
+
+  // ── §10 item 15: wake lock, "다시 연결 중" ─────────────────────────────────
+  private wake: { release(): Promise<void> } | null = null;
+
+  /** Back on screen / network back: the wake lock is gone after hiding; match the server. */
+  private readonly onVisible = (): void => {
+    if (document.visibilityState !== "visible" || this.destroyed) return;
+    if (this.auto && !this.wake) void this.holdWake();
+    if (!this.auto && this.view.session.phase === "trading") void this.run(() => this.resync());
+  };
+
+  private async holdWake(): Promise<void> {
+    try {
+      const nav = navigator as Navigator & { wakeLock?: { request(type: "screen"): Promise<{ release(): Promise<void> }> } };
+      this.wake = (await nav.wakeLock?.request("screen")) ?? null;
+    } catch {
+      this.wake = null;
+    }
+  }
+
+  private releaseWake(): void {
+    void this.wake?.release().catch(() => undefined);
+    this.wake = null;
+  }
+
+  private banner!: HTMLElement;
+  private reconnecting = false;
+
+  private reconnect(): void {
+    if (this.reconnecting || this.destroyed) return;
+    this.reconnecting = true;
+    this.banner.hidden = false;
+    const tryOnce = async (): Promise<void> => {
+      if (this.destroyed) return;
+      try {
+        const view = await api<ServerView>("GET", `/sessions/${this.id}`);
+        this.view = view;
+        await this.loadChart();
+        this.reconnecting = false;
+        this.banner.hidden = true;
+        this.refresh();
+        toast("다시 연결됨 · 서버 상태로 맞췄습니다", "info");
+      } catch {
+        window.setTimeout(() => void tryOnce(), 2500);
+      }
+    };
+    window.setTimeout(() => void tryOnce(), 1200);
   }
 
   private async changeRes(res: string): Promise<void> {
@@ -2116,8 +2303,33 @@ export class SessionScreen {
     put(
       this.sheetRow,
       h("span", { class: "sum" }, "실제 ", h("b", { class: tone(ex?.actual_r) }, signedR(ex?.actual_r)), h("br", {}), "계획대로 ", h("b", { class: tone(ex?.plan_r) }, signedR(ex?.plan_r))),
-      h("button", { type: "button", class: "btn", onclick: () => this.goHome() }, "처음 화면"),
+      h("button", { type: "button", class: "btn pri", onclick: () => void this.nextProblem() }, "다음 문제"),
     );
+  }
+
+  /** §10 item 13: a new problem with this session's settings. */
+  private async nextProblem(): Promise<void> {
+    const s = this.view.session;
+    const o = s.server_options;
+    const q = prefs();
+    const mode = s.issue_mode ?? q.mode[s.style] ?? "random";
+    await this.run(async () => {
+      const sid = await startNew(
+        {
+          market: s.problem.market,
+          style: s.style,
+          mode,
+          setup: mode === "setup" ? q.setup : "any",
+          options: {
+            mask_symbol: o?.mask_symbol ?? q.maskSymbol,
+            mask_date: o?.mask_date ?? q.maskDate,
+            mask_price: s.problem.market === "crypto" && q.maskPrice === "crypto" ? null : (o?.mask_price ?? false),
+          },
+        },
+        this.id,
+      );
+      if (sid) location.hash = `#s/${sid}`;
+    });
   }
 
   private renderTrading(): void {
@@ -2164,6 +2376,7 @@ export class SessionScreen {
           toggle("끄는 동안 진행 계속", p.dragPlay, (v) => (savePrefs({ dragPlay: v }), this.refresh())),
           toggle("매매 완료 시 자동 끝내기", p.autoFinish, (v) => (savePrefs({ autoFinish: v }), this.refresh())),
           toggle("가상 계좌 환산 보기", p.acct, (v) => (savePrefs({ acct: v }), this.refresh())),
+          h("button", { type: "button", class: "tog", onclick: () => showGuide() }, "사용 안내 다시 보기"),
           crypto || daily
             ? null
             : toggle("새 장이면 멈춤", p.newDay, (v) => (savePrefs({ newDay: v }), this.refresh())),

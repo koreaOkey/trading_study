@@ -195,3 +195,17 @@ describe("채점 한 줄 결론 (§10 item 12)", () => {
     expect(headline({ execution: ex({ actual_r: 0.2, plan_r: 1.0, diff_r: -0.8, adherent: false }), big_picture: big(null) } as never)).toBe("계획보다 0.8R 못함 · 손댄 매매가 이익을 줄임");
   });
 });
+
+import { fresh } from "../src/newgame";
+
+describe("진행 중 판 7일 숨김 (§10 item 13)", () => {
+  test("older than 7 days are hidden, not dropped from the source", () => {
+    const now = Date.parse("2026-12-08T00:00:00Z");
+    const row = (d: string) => ({ session_id: d, phase: "trading" as const, style: "scalp" as const, market: "kr" as const, created_at_utc: d, cursor_s: null });
+    const rows = [row("2026-12-07T00:00:00Z"), row("2026-12-01T01:00:00Z"), row("2026-11-30T00:00:00Z")];
+    const { shown, hidden } = fresh(rows, now);
+    expect(shown.map((r) => r.session_id)).toEqual(["2026-12-07T00:00:00Z", "2026-12-01T01:00:00Z"]);
+    expect(hidden).toBe(1);
+    expect(rows.length).toBe(3);
+  });
+});

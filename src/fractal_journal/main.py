@@ -7,7 +7,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -95,14 +95,15 @@ from fractal_journal.server_replay import (
     CHART_RESOLUTIONS,
     ChartBars,
     DrawingsDoc,
+    PlayRequest,
     ServerIntentCreate,
     ServerPlanCreate,
     ServerReplay,
     ServerSessionCreate,
     ServerView,
     StepRequest,
-    UndoRequest,
     StepResult,
+    UndoRequest,
     VolumeProfile,
 )
 from fractal_journal.store import (
@@ -1075,6 +1076,17 @@ def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
         session_id: str, payload: StepRequest, _: Annotated[None, write]
     ) -> StepResult:
         return replay.step(session_id, payload)
+
+    @app.post("/api/practice/server/sessions/{session_id}/play")
+    def server_play(
+        session_id: str, payload: PlayRequest, _: Annotated[None, write]
+    ) -> StreamingResponse:
+        replay.get(session_id)  # 404 before the stream opens
+        return StreamingResponse(
+            replay.play(session_id, payload),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/practice/server/sessions/{session_id}/intents")
     def server_intent(

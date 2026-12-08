@@ -112,3 +112,46 @@ export function message(error: unknown): string {
   if (error instanceof TypeError) return "서버에 연결하지 못했습니다.";
   return error instanceof Error ? error.message : String(error);
 }
+
+/** POST that answers with server-sent events (`data: {...}` per event). */
+export async function* stream<T>(path: string, body: unknown, signal: AbortSignal): AsyncGenerator<T> {
+  const response = await fetch(BASE + path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok || !response.body) {
+    let code = `http_${response.status}`;
+    try {
+      code = detailCode(((await response.json()) as { detail?: unknown }).detail);
+    } catch {
+      // not JSON
+    }
+    throw new ApiError(response.status, code);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value;
+    let cut: number;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      const event = /^event: (.+)$/m.exec(block)?.[1];
+      const data = block
+        .split("\n")
+        .filter((l) => l.startsWith("data: "))
+        .map((l) => l.slice(6))
+        .join("\n");
+      if (!data) continue;
+      if (event === "error") throw new ApiError(409, (JSON.parse(data) as { code?: string }).code ?? "error");
+      yield JSON.parse(data) as T;
+    }
+  }
+}
+
+/** A network failure (not a server answer). */
+export const offline = (error: unknown): boolean => error instanceof TypeError || (error instanceof DOMException && error.name === "NetworkError");

@@ -197,3 +197,29 @@ export function paneSplit(): number[] | null {
 export function savePaneSplit(split: number[]): void {
   localStorage.setItem("trfj.panes", JSON.stringify(split.map((x) => Math.round(x * 1000) / 1000)));
 }
+
+/** A small modal with choices; resolves to the chosen key (null = closed). */
+export function choose(title: string, text: string, options: [string, string, string?][]): Promise<string | null> {
+  return new Promise((resolve) => {
+    const done = (v: string | null) => {
+      back.remove();
+      resolve(v);
+    };
+    const back = h(
+      "div",
+      { class: "modal-back", onclick: (e: Event) => e.target === back && done(null) },
+      h(
+        "div",
+        { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": title },
+        h("h3", {}, title),
+        h("p", { class: "muted small" }, text),
+        h(
+          "div",
+          { class: "modal-acts" },
+          ...options.map(([key, label, cls]) => h("button", { type: "button", class: `btn ${cls ?? ""}`, onclick: () => done(key) }, label)),
+        ),
+      ),
+    );
+    document.body.append(back);
+  });
+}

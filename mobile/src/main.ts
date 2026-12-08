@@ -3,6 +3,7 @@
 import { ApiError, api, message, setToken, takeTokenFromHash, token } from "./api";
 import { h, prefs, put, savePrefs, seg, toast, toggle } from "./dom";
 import { renderRecordDetail, renderRecordList, renderRecordStats } from "./records";
+import { fresh, startNew, STALE_DAYS } from "./newgame";
 import { SessionScreen } from "./session";
 import type { ServerView, SessionSummary } from "./types";
 
@@ -191,8 +192,8 @@ async function renderHome(): Promise<void> {
           mask_price: q.maskPrice === "crypto" ? null : q.maskPrice === "always",
         },
       };
-      const view = await api<ServerView>("POST", "/sessions", body);
-      location.hash = `#s/${view.session.session_id}`;
+      const sid = await startNew(body);
+      if (sid) location.hash = `#s/${sid}`;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setToken("");
@@ -222,8 +223,10 @@ async function renderHome(): Promise<void> {
   );
   void p;
   try {
-    const rows = await api<SessionSummary[]>("GET", "/sessions?active=true&limit=10");
+    const all = await api<SessionSummary[]>("GET", "/sessions?active=true&limit=30");
+    const { shown: rows, hidden } = fresh(all);
     put(resume, 
+      hidden ? h("p", { class: "muted small hidden-note" }, `${STALE_DAYS}일 넘은 진행 중 판 ${hidden}개는 숨겼습니다 (지우지 않음 · 기록 탭에 있음).`) : null,
       rows.length
         ? h(
             "ul",

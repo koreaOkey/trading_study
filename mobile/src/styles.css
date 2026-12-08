@@ -408,3 +408,17 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .verdict { margin: 4px 0 8px; padding: 9px 12px; border-radius: 10px; background: var(--chip); font-weight: 700; font-size: 14px; line-height: 1.4; border-left: 4px solid var(--muted); }
 .verdict.up { border-left-color: var(--up); }
 .verdict.down { border-left-color: var(--down); }
+.reconn { position: absolute; z-index: 30; top: 6px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px; background: var(--stop, #e0b040); color: #111; font-weight: 700; font-size: 13px; box-shadow: 0 2px 10px #0006; }
+.modal-back { position: fixed; inset: 0; z-index: 100; background: #0009; display: grid; place-items: center; padding: 16px; }
+.modal { width: min(380px, 100%); background: var(--panel, #1b1f2a); border: 1px solid var(--line); border-radius: 14px; padding: 16px; box-shadow: 0 10px 40px #000a; }
+.modal h3 { margin: 0 0 6px; font-size: 16px; }
+.modal-acts { display: grid; gap: 8px; margin-top: 12px; }
+.home .hidden-note { margin-top: 6px; }
+.guide-card { text-align: center; }
+.guide-card .guide-ic { font-size: 34px; line-height: 1; margin: 6px 0 10px; }
+.guide-card h3 { margin: 0 0 8px; }
+.guide-card p { margin: 0; line-height: 1.5; font-size: 14px; color: var(--ink); }
+.guide-dots { display: flex; gap: 6px; justify-content: center; margin: 14px 0 4px; }
+.guide-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.guide-dots span.on { background: var(--accent); }
+.modal-acts.two { grid-template-columns: 1fr 1fr; }

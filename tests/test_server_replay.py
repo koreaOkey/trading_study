@@ -534,3 +534,28 @@ def test_trigger_already_reached_fills_now(replay: ServerReplay) -> None:
     assert live is not None
     assert live.position_units == pytest.approx(0.5)
     assert not any(o.trigger for o in live.pending)
+
+
+def test_play_streams_only_revealed_bars(replay: ServerReplay) -> None:
+    import json as _json
+
+    from fractal_journal import server_replay as sr
+
+    sid = _lock(replay)
+    start = replay.get(sid).cursor_s or 0
+    events = []
+    for chunk in replay.play(sid, sr.PlayRequest(mult=64.0)):
+        assert chunk.startswith("data: ")
+        events.append(_json.loads(chunk[6:]))
+        if len(events) >= 3:  # noqa: PLR2004
+            break
+    assert len(events) == 3  # noqa: PLR2004
+    cursors = [e["session"]["cursor_s"] for e in events]
+    assert cursors == sorted(cursors)
+    assert cursors[0] > start
+    # every bar sent is at or before the cursor of its own event
+    for e in events:
+        bars = (e["chart"] or {}).get("bars", [])
+        assert all(b["time"] < e["session"]["cursor_s"] for b in bars)
+    # the server cursor is exactly where the last event left it
+    assert replay.get(sid).cursor_s == cursors[-1]

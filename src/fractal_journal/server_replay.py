@@ -17,14 +17,16 @@ bars supplied by the server instead of the extension. No integrity checks are
 needed (the server owns the clock); orders are accepted on any chart bar.
 """
 
+import functools
 import json
 import math
 import random
 import secrets
 import threading
+import time
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar, Literal
@@ -156,6 +158,36 @@ class ServerIntentCreate(BaseModel):
     side: Literal["buy", "sell"] | None = None
     tags: tuple[str, ...] = Field(default=(), max_length=12)
     note: str = Field(default="", max_length=300)
+
+
+class PlayRequest(BaseModel):
+    """배속 streamed by the server (§10 item 14): it moves the cursor itself."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    mult: float = Field(default=1.0, ge=0.25, le=64.0)
+    until: tuple[UntilCondition, ...] = ()
+    res: str | None = Field(default=None, max_length=4)
+
+
+# 1x = one decision bar every 0.24 s (what the phone's step loop did); events
+# at most every 50 ms, several bars per event at high multipliers.
+PLAY_BASE_S = 0.24
+PLAY_FRAME_S = 0.05
+PLAY_MAX_S = 30 * 60  # one stream at most (the phone reconnects)
+
+
+def _serialized(fn: Callable[..., object]) -> Callable[..., object]:
+    """One mutation at a time per session (stream steps vs. intents)."""
+
+    @functools.wraps(fn)
+    def wrapper(
+        self: "ServerReplay", session_id: str, *args: object, **kw: object
+    ) -> object:
+        with self.session_lock(session_id):
+            return fn(self, session_id, *args, **kw)
+
+    return wrapper
 
 
 class UndoRequest(BaseModel):
@@ -370,12 +402,20 @@ class ServerReplay:
         self._rng: random.Random = rng or random.Random()  # noqa: S311
         self._clock: Callable[[], datetime] = clock
         self._lock: threading.Lock = threading.Lock()
+        self._session_locks: dict[str, threading.RLock] = {}
         self._feed_cache: OrderedDict[str, list[Row]] = OrderedDict()
         self._history_cache: OrderedDict[tuple[str, str], list[list[float]]] = (
             OrderedDict()
         )
 
     # ── feed bars ───────────────────────────────────────────────────────
+    def session_lock(self, session_id: str) -> threading.RLock:
+        with self._lock:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = self._session_locks[session_id] = threading.RLock()
+            return lock
+
     def _market(self, problem: PracticeProblem) -> FeedMarket:
         return problem.market  # type: ignore[return-value]
 
@@ -793,6 +833,7 @@ class ServerReplay:
         return round(problem.atr20_pct / 100.0 * rows[0][1], 6)
 
     # ── plan / intents ────────────────────────────────────────────────────
+    @_serialized  # type: ignore[arg-type]
     def lock_plan(self, session_id: str, payload: ServerPlanCreate) -> PracticeSession:
         session = self.get(session_id)
         decision = _norm(
@@ -858,6 +899,7 @@ class ServerReplay:
             volume=sum(r[5] for r in part),
         )
 
+    @_serialized  # type: ignore[arg-type]
     def add_intent(
         self, session_id: str, payload: ServerIntentCreate
     ) -> PracticeSession:
@@ -914,6 +956,7 @@ class ServerReplay:
     def _undone_path(self, session_id: str) -> Path:
         return self.store.directory.parent / "server_undone" / f"{session_id}.jsonl"
 
+    @_serialized  # type: ignore[arg-type]
     def undo(self, session_id: str, from_seq: int) -> PracticeSession:
         """되돌리기: drop intents from seq on while the cursor has not moved.
 
@@ -1003,6 +1046,7 @@ class ServerReplay:
         return [(kind, {})]
 
     # ── stepping ────────────────────────────────────────────────────────────
+    @_serialized  # type: ignore[arg-type]
     def step(self, session_id: str, payload: StepRequest) -> StepResult:
         session = self.get(session_id)
         plan = session.plan
@@ -1046,6 +1090,35 @@ class ServerReplay:
             new_fills=tuple(fills),
             chart=chart,
         )
+
+    def play(self, session_id: str, payload: PlayRequest) -> Iterator[str]:
+        """Server-sent events: one StepResult per frame until a stop condition.
+
+        Never ahead of the cursor: each event carries only the bars the step
+        just revealed. The client closes the stream to pause.
+        """
+        interval = PLAY_BASE_S / payload.mult
+        start = time.monotonic()
+        sent = 0
+        while (elapsed := time.monotonic() - start) < PLAY_MAX_S:
+            n = int(elapsed / interval) + 1 - sent
+            if n <= 0:
+                time.sleep(max(PLAY_FRAME_S, sent * interval - elapsed))
+                continue
+            try:
+                result = self.step(
+                    session_id,
+                    StepRequest(n=n, until=payload.until, res=payload.res),
+                )
+            except PracticeError as error:
+                body = json.dumps({"code": error.code.value})
+                yield f"event: error\ndata: {body}\n\n"
+                return
+            sent += n
+            yield f"data: {result.model_dump_json()}\n\n"
+            if result.stopped_by != "n" or result.server.at_end:
+                return
+            time.sleep(PLAY_FRAME_S)
 
     def _until(
         self,
@@ -1389,6 +1462,7 @@ class ServerReplay:
         )
 
     # ── finish ──────────────────────────────────────────────────────────────
+    @_serialized  # type: ignore[arg-type]
     def finish(self, session_id: str) -> PracticeSession:
         session = self.get(session_id)
         plan = session.plan
