@@ -12,3 +12,5 @@ extension/dist/
 extension/.tsbuildinfo
 *.tsbuildinfo
 *.log
+mobile/node_modules/
+mobile/dist/

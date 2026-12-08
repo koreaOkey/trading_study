@@ -1,0 +1,1012 @@
+// One practice session: chart + panel (plan → trading → score).
+
+import type { CandlestickData, Time, UTCTimestamp } from "lightweight-charts";
+import { TickMarkType } from "lightweight-charts";
+
+import { api, message } from "./api";
+import { ChartView, type Marker } from "./chart";
+import { h, prefs, put, savePrefs, seg, signedR, toast, toggle, tone } from "./dom";
+import { Indicators } from "./indicators";
+import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
+import {
+  MAX_ENTRIES,
+  MAX_TARGETS,
+  draftLines,
+  draftPayload,
+  draftProblem,
+  flipSide,
+  moveDraft,
+  removeDraft,
+  weights,
+  type Draft,
+} from "./plan";
+import {
+  DayIndex,
+  PriceSpace,
+  chartTime,
+  dateLabel,
+  isDaily,
+  tzOffset,
+  wallDate,
+  wallHM,
+} from "./ticks";
+import type { Bar, ChartBars, Fill, ServerView, StepResult } from "./types";
+
+export const RES_LABEL: Record<string, string> = {
+  "1": "1분",
+  "5": "5분",
+  "15": "15분",
+  "60": "1시간",
+  "240": "4시간",
+  D: "일",
+  W: "주",
+};
+const MARKET_LABEL: Record<string, string> = { kr: "국장", us: "미장", crypto: "코인" };
+const STOP_TEXT: Record<string, string> = {
+  fill: "체결돼서 멈춤",
+  near_line: "가격이 선 가까이 와서 멈춤",
+  session_end: "장 끝",
+  next_open: "새 장이 시작돼서 멈춤",
+  end: "평가 기간 끝 · 판 끝내기로 채점",
+  "+1h": "1시간 지남",
+  "+4h": "4시간 지남",
+};
+const SOURCE_TEXT: Record<string, string> = {
+  plan_entry: "계획 진입",
+  limit: "내 지정가",
+  target: "목표",
+  stop: "손절",
+  manual: "직접",
+  hold_end: "평가 끝 청산",
+  rule_exit: "규칙 청산",
+};
+const DAY_TYPE: Record<string, string> = {
+  trend_up: "추세 상승일",
+  trend_down: "추세 하락일",
+  rebound: "반등일",
+  fade: "밀린 날",
+  range: "횡보일",
+};
+const SPEEDS: Record<string, { n: number | null; delay: number; label: string }> = {
+  slow: { n: 1, delay: 450, label: "느리게" },
+  normal: { n: 1, delay: 150, label: "보통" },
+  fast: { n: 5, delay: 100, label: "빠르게" },
+  jump: { n: null, delay: 0, label: "한 번에" },
+};
+const VIEW_TREND = [
+  ["up", "상승"],
+  ["down", "하락"],
+  ["range", "횡보"],
+] as const;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function mondayOf(day: string): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  const back = (d.getUTCDay() + 6) % 7;
+  return new Date(d.getTime() - back * 86_400_000).toISOString().slice(0, 10);
+}
+
+export class SessionScreen {
+  private view!: ServerView;
+  private space!: PriceSpace;
+  private cv!: ChartView;
+  private ind!: Indicators;
+  private res = "5";
+  private tz = "UTC";
+  private draft: Draft | null = null;
+  private auto = false;
+  private queue: Promise<unknown> = Promise.resolve();
+  private log: string[] = [];
+  private header!: HTMLElement;
+  private panel!: HTMLElement;
+  private menu!: HTMLElement;
+  private dates = new Set<string>();
+
+  constructor(
+    private readonly root: HTMLElement,
+    private readonly id: string,
+    private readonly goHome: () => void,
+  ) {}
+
+  // ── setup ───────────────────────────────────────────────────────────────
+  async start(): Promise<void> {
+    this.view = await api<ServerView>("GET", `/sessions/${this.id}`);
+    const s = this.view.session;
+    this.tz = ({ kr: "Asia/Seoul", us: "America/New_York" } as Record<string, string>)[s.problem.market] ?? "UTC";
+    this.space = new PriceSpace(
+      s.problem.market,
+      s.server_options?.mask_price ?? false,
+      this.view.server.ref_price,
+    );
+    const saved = prefs().res[s.style];
+    const offered = this.view.server.chart_resolutions;
+    this.res =
+      saved && offered.includes(saved)
+        ? saved
+        : s.plan?.decision_resolution ?? (offered.includes("5") ? "5" : offered[0] ?? "D");
+    this.build();
+    await this.loadChart();
+    if (s.phase === "issued") this.draft = this.initialDraft();
+    this.refresh();
+  }
+
+  private build(): void {
+    const box = h("div", { class: "chart" });
+    const future = h("div", { class: "future", hidden: true }, h("span", {}, "아직 공개 안 됨"));
+    const layer = h("div", { class: "layer" });
+    const bubble = h("div", { class: "bubble", hidden: true });
+    box.append(future, layer, bubble);
+    this.menu = h("div", { class: "menu", hidden: true, role: "menu" });
+    this.header = h("header", { class: "top" });
+    this.panel = h("aside", { class: "panel" });
+    put(this.root, 
+      h("div", { class: "sess" }, this.header, h("div", { class: "stage" }, box, this.menu), this.panel),
+    );
+    this.cv = new ChartView(box, layer, bubble, future, {
+      describe: (line, raw, origin) => describeDrag(line, raw, this.dragContext(origin)),
+      label: (line) => lineLabel(line, this.space, this.holding()),
+      onDrop: (line, drop, origin) => this.drop(line, drop.price, origin),
+      onCancel: (line) => this.cancelLine(line),
+      onLongPress: (price, x, y) => this.openMenu(price, x, y),
+      onDragStart: () => this.stopAuto(),
+    });
+    this.ind = new Indicators(this.cv.chart, this.view.session.problem.market);
+    this.cv.onData = (data) => this.ind.update(data);
+    document.addEventListener("pointerdown", this.closeMenu);
+  }
+
+  private destroyed = false;
+
+  destroy(): void {
+    this.auto = false;
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.cv?.destroy();
+    document.removeEventListener("pointerdown", this.closeMenu);
+  }
+
+  private readonly closeMenu = (e: PointerEvent): void => {
+    if (!this.menu.hidden && !this.menu.contains(e.target as Node)) this.menu.hidden = true;
+  };
+
+  private masked(): { symbol: boolean; date: boolean } {
+    const o = this.view.session.server_options;
+    const open = this.view.session.phase !== "finished";
+    return { symbol: open && !!o?.mask_symbol, date: open && !!o?.mask_date };
+  }
+
+  private long(): boolean {
+    const side = this.view.session.plan?.side ?? this.draft?.side ?? "long";
+    return side !== "short";
+  }
+
+  private holding(): number {
+    const units = this.view.session.live?.position_units ?? 0;
+    return Math.max(0, this.long() ? units : -units);
+  }
+
+  private dragContext(origin: number) {
+    const live = this.view.session.live;
+    let riskBase: number | null = null;
+    if (live?.average_price != null && live.position_units !== 0) {
+      riskBase = this.space.disp(live.average_price);
+    } else if (this.draft?.entries.length) {
+      const w = weights(this.draft.entries.length);
+      riskBase = this.draft.entries.reduce((sum, p, i) => sum + p * (w[i] ?? 0), 0) / 100;
+    }
+    return {
+      space: this.space,
+      current: this.cv.current() ?? origin,
+      holding: this.holding(),
+      long: this.long(),
+      origin,
+      riskBase,
+    };
+  }
+
+  // ── chart data ────────────────────────────────────────────────────────────
+  private candles(bars: Bar[]): CandlestickData<Time>[] {
+    const k = this.space.k;
+    return bars.map(([t, o, hi, lo, c, v]) => ({
+      time: chartTime(this.res, t, this.tz) as UTCTimestamp,
+      open: o * k,
+      high: hi * k,
+      low: lo * k,
+      close: c * k,
+      customValues: { v, t },
+    }));
+  }
+
+  private async loadChart(): Promise<void> {
+    const chart = await api<ChartBars>(
+      "GET",
+      `/sessions/${this.id}/chart?res=${encodeURIComponent(this.res)}`,
+    );
+    this.tz = chart.tz;
+    const data = this.candles(chart.bars);
+    this.dates = new Set(data.map((d) => wallDate(d.time as number)));
+    const sample = data[data.length - 1]?.close ?? 100;
+    const precision = this.space.precision(sample);
+    this.cv.setFormat({
+      precision,
+      minMove: 10 ** -precision,
+      time: (t) => this.timeLabel(t),
+      tick: (t, type) => this.tickLabel(t, type),
+    });
+    const visible = isDaily(this.res) ? 120 : 100;
+    this.cv.setBars(data, visible);
+    this.cv.setFuture(this.view.session.phase !== "finished" && !this.view.server.at_end);
+    this.drawState();
+  }
+
+  private merge(chart: ChartBars | null): void {
+    if (!chart || chart.res !== this.res) return;
+    const data = this.candles(chart.bars);
+    for (const d of data) this.dates.add(wallDate(d.time as number));
+    this.cv.mergeBars(data);
+  }
+
+  private dayIndex(): DayIndex {
+    const d0 = this.view.session.problem.day;
+    return new DayIndex(this.dates, this.res === "W" ? mondayOf(d0) : d0);
+  }
+
+  private timeLabel(t: number): string {
+    const date = wallDate(t);
+    const day = this.masked().date ? this.dayIndex().label(date, this.res === "W" ? "W" : "D") : dateLabel(date);
+    return isDaily(this.res) ? day : `${day} ${wallHM(t)}`;
+  }
+
+  private tickLabel(t: number, type: TickMarkType): string | null {
+    const date = wallDate(t);
+    if (type === TickMarkType.Time || type === TickMarkType.TimeWithSeconds) return wallHM(t);
+    if (this.masked().date) return this.dayIndex().label(date, this.res === "W" ? "W" : "D");
+    if (type === TickMarkType.Year) return date.slice(0, 4);
+    if (type === TickMarkType.Month) return date.slice(0, 7);
+    return date.slice(5);
+  }
+
+  private cursorLabel(cursor: number | null): string {
+    const s = this.view.session;
+    if (cursor == null) return "";
+    const masked = this.masked().date;
+    const windows = s.problem.windows;
+    for (let i = 0; i < windows.length; i++) {
+      const w = windows[i];
+      if (!w) continue;
+      const open = Date.parse(w.open_utc) / 1000;
+      const close = Date.parse(w.close_utc) / 1000;
+      const name = masked ? `D${i}` : `${w.day.slice(5)} D${i}`;
+      if (cursor <= open) return `${name} 시작 전`;
+      if (cursor <= close + 60) {
+        if (cursor >= close) return `${name} 장 끝`;
+        return `${name} ${wallHM(cursor + tzOffset(this.tz, cursor))}`;
+      }
+    }
+    return "평가 끝";
+  }
+
+  /** Lines, fill markers and the average line from the server state. */
+  private drawState(): void {
+    const s = this.view.session;
+    const live = s.live;
+    if (s.phase === "issued" && this.draft) {
+      this.cv.setLines(draftLines(this.draft));
+    } else if (s.phase === "trading" && live) {
+      this.cv.setLines(this.view.server.at_end ? [] : linesFromLive(live, this.space));
+    } else {
+      this.cv.setLines([]);
+    }
+    const avg =
+      live && live.position_units !== 0 && live.average_price != null && s.phase !== "finished"
+        ? this.space.disp(live.average_price)
+        : null;
+    this.cv.setAverage(avg);
+    const fills = (s.phase === "finished" ? s.score?.live?.fills : live?.fills) ?? live?.fills ?? [];
+    this.cv.setMarkers(this.markers(fills));
+  }
+
+  private markers(fills: Fill[]): Marker[] {
+    const data = this.cv.bars();
+    const times = data.map((d) => d.time as number);
+    const out: Marker[] = [];
+    for (const fill of fills) {
+      const t = chartTime(this.res, fill.time_s, this.tz);
+      let lo = 0;
+      let hi = times.length - 1;
+      let found = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if ((times[mid] ?? 0) <= t) {
+          found = mid;
+          lo = mid + 1;
+        } else hi = mid - 1;
+      }
+      if (found < 0) continue;
+      const short: Record<string, string> = { stop: "손절", target: "목표", hold_end: "끝", rule_exit: "규칙" };
+      out.push({
+        time: times[found] ?? t,
+        price: this.space.disp(fill.price),
+        buy: fill.units > 0,
+        text: short[fill.source] ?? "",
+      });
+    }
+    return out;
+  }
+
+  // ── requests ─────────────────────────────────────────────────────────────
+  private run<T>(fn: () => Promise<T>): Promise<T | null> {
+    const next = this.queue.then(fn).catch((error: unknown) => {
+      toast(message(error));
+      return null;
+    });
+    this.queue = next;
+    return next;
+  }
+
+  private apply(view: ServerView): void {
+    const before = this.view.session.live?.fills.length ?? 0;
+    this.view = view;
+    const fills = view.session.live?.fills ?? [];
+    for (const fill of fills.slice(before)) this.logFill(fill);
+    this.refresh();
+  }
+
+  private logFill(fill: Fill): void {
+    const side = fill.units > 0 ? "매수" : "매도";
+    const at = this.fillLabel(fill.time_s);
+    this.pushLog(
+      `${at} ${side} ${this.space.fmt(this.space.disp(fill.price))} · ${pct(Math.abs(fill.units))} (${SOURCE_TEXT[fill.source] ?? fill.source}${fill.gap ? " · 갭" : ""})`,
+    );
+  }
+
+  /** "03-22 D1 10:05" (bar start); daily decision bars show the day only. */
+  private fillLabel(timeS: number): string {
+    const windows = this.view.session.problem.windows;
+    const masked = this.masked().date;
+    let i = windows.findIndex((w) => timeS < Date.parse(w.close_utc) / 1000 + 60);
+    if (i < 0) i = windows.length - 1;
+    const day = windows[i]?.day ?? "";
+    const name = masked ? `D${i}` : `${day.slice(5)} D${i}`;
+    if (isDaily(this.view.session.plan?.decision_resolution ?? "")) return name;
+    return `${name} ${wallHM(timeS + tzOffset(this.tz, timeS))}`;
+  }
+
+  private pushLog(text: string): void {
+    this.log.unshift(text);
+    this.log = this.log.slice(0, 8);
+  }
+
+  private intent(body: Record<string, unknown>, restore?: () => void): void {
+    this.stopAuto();
+    void this.run(async () => {
+      try {
+        const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
+        this.apply(view);
+      } catch (error) {
+        restore?.();
+        throw error;
+      }
+    });
+  }
+
+  private until(): string[] {
+    const p = prefs();
+    // Daily decision bars: every step is a new session, so "새 장" would stop each bar.
+    const daily = isDaily(this.view.session.plan?.decision_resolution ?? "");
+    return ["fill", ...(p.near ? ["near_line"] : []), ...(p.newDay && !daily ? ["next_open"] : [])];
+  }
+
+  private async step(n: number | null, until: string[]): Promise<StepResult> {
+    const result = await api<StepResult>("POST", `/sessions/${this.id}/step`, {
+      ...(n == null ? {} : { n }),
+      until,
+      res: this.res,
+    });
+    this.merge(result.chart);
+    this.apply({ session: result.session, server: result.server });
+    return result;
+  }
+
+  private stepOne(): void {
+    this.stopAuto();
+    void this.run(async () => {
+      const r = await this.step(1, []);
+      if (r.stopped_by === "end") {
+        this.pushLog(STOP_TEXT.end ?? "");
+        this.refresh();
+      }
+    });
+  }
+
+  private stopAuto(): void {
+    if (!this.auto) return;
+    this.auto = false;
+    this.refresh();
+  }
+
+  private async toggleAuto(): Promise<void> {
+    if (this.auto) {
+      this.stopAuto();
+      return;
+    }
+    this.auto = true;
+    this.refresh();
+    while (this.auto) {
+      const speed = SPEEDS[prefs().speed] ?? SPEEDS.normal!;
+      const result = await this.run(() => this.step(speed.n, this.until()));
+      if (!this.auto) break;
+      if (!result || result.stopped_by !== "n" || result.server.at_end) {
+        this.auto = false;
+        if (result) this.pushLog(STOP_TEXT[result.stopped_by] ?? result.stopped_by);
+        if (result?.server.at_end && result.stopped_by !== "end") this.pushLog(STOP_TEXT.end ?? "");
+        this.refresh();
+        break;
+      }
+      await sleep(speed.delay);
+    }
+  }
+
+  private async changeRes(res: string): Promise<void> {
+    if (res === this.res) return;
+    this.stopAuto();
+    this.res = res;
+    savePrefs({ res: { ...prefs().res, [this.view.session.style]: res } });
+    await this.run(() => this.loadChart());
+    this.refresh();
+  }
+
+  private finish(): void {
+    const s = this.view.session;
+    if (s.phase === "trading" && !this.view.server.at_end) {
+      const ok = confirm(
+        "평가 기간이 남았습니다. 끝내면 남은 기간은 지금 걸린 주문대로 서버가 끝까지 진행해 채점합니다. 끝낼까요?",
+      );
+      if (!ok) return;
+    }
+    this.stopAuto();
+    void this.run(async () => {
+      this.view = await api<ServerView>("POST", `/sessions/${this.id}/finish`);
+      await this.loadChart();
+      this.refresh();
+    });
+  }
+
+  // ── plan ───────────────────────────────────────────────────────────────
+  private atr(): number {
+    const atr = this.view.server.atr_price;
+    const cur = this.cv.current() ?? 100;
+    return atr ? this.space.disp(atr) : cur * 0.02;
+  }
+
+  private initialDraft(): Draft {
+    const s = this.view.session;
+    const cur = this.cv.current() ?? 100;
+    const setup = s.problem.setup;
+    const choice = setup?.stops[0];
+    const noStop = choice?.key === "none";
+    let stop: number | null = this.space.round(cur - (s.style === "swing" ? 1 : 0.5) * this.atr());
+    if (choice?.ratio) stop = this.space.round(cur * choice.ratio);
+    if (noStop) stop = null;
+    const horizon = setup?.default_horizon ?? s.preset.default_horizon;
+    return {
+      trend: null,
+      today: null,
+      side: "long",
+      entries: [this.space.round(cur)],
+      stop,
+      noStop,
+      targets: [],
+      decision: this.view.server.decision_resolutions.includes(this.res)
+        ? this.res
+        : this.view.server.decision_resolutions[0] ?? "5",
+      exit: setup?.recommend_trend_exit && s.preset.trend_exits[0] ? `r:${s.preset.trend_exits[0]}` : `h:${horizon}`,
+    };
+  }
+
+  private setDraft(draft: Draft): void {
+    this.draft = draft;
+    this.refresh();
+  }
+
+  private drop(line: Line, price: number, origin: number): void {
+    if (line.plan && this.draft) {
+      this.setDraft(moveDraft(this.draft, line.id, price));
+      return;
+    }
+    const restore = () => this.cv.restore(line.id, origin);
+    if (line.kind === "stop") {
+      this.intent({ kind: "move_stop", stop: this.space.real(price) }, restore);
+    } else {
+      this.intent({ kind: "move_order", order_id: line.id, price: this.space.real(price) }, restore);
+    }
+  }
+
+  private cancelLine(line: Line): void {
+    if (line.plan && this.draft) {
+      this.setDraft(removeDraft(this.draft, line.id));
+      return;
+    }
+    this.intent({ kind: "cancel", order_id: line.id });
+  }
+
+  private lockPlan(): void {
+    const draft = this.draft;
+    if (!draft) return;
+    const problem = draftProblem(draft);
+    if (problem) {
+      toast(problem);
+      return;
+    }
+    const payload = draftPayload(draft, this.space, this.view.session.preset.trend_cap_days);
+    void this.run(async () => {
+      const view = await api<ServerView>("POST", `/sessions/${this.id}/plan`, payload);
+      this.draft = null;
+      this.pushLog("계획 잠금");
+      this.apply(view);
+    });
+  }
+
+  // ── long-press menu ──────────────────────────────────────────────────────
+  private openMenu(raw: number, x: number, y: number): void {
+    const s = this.view.session;
+    const price = this.space.round(raw);
+    const cur = this.cv.current() ?? price;
+    const items: HTMLElement[] = [];
+    const close = () => {
+      this.menu.hidden = true;
+    };
+    const add = (label: string, fn: () => void, cls = "") =>
+      items.push(
+        h("button", { type: "button", class: cls, onclick: () => (close(), fn()) }, label),
+      );
+    if (s.phase === "issued" && this.draft) {
+      const d = this.draft;
+      if (d.entries.length < MAX_ENTRIES) add("진입 추가", () => this.setDraft({ ...d, entries: [...d.entries, price] }), "buy");
+      if (d.targets.length < MAX_TARGETS) add("목표 추가", () => this.setDraft({ ...d, targets: [...d.targets, price] }), "sell");
+      if (!d.noStop) add("손절 여기로", () => this.setDraft({ ...d, stop: price }), "stop");
+    } else if (s.phase === "trading" && !this.view.server.at_end) {
+      this.stopAuto();
+      for (const side of ["buy", "sell"] as const) {
+        const now = side === "buy" ? price >= cur : price <= cur;
+        for (const f of [0.25, 0.5, 1]) {
+          add(
+            `${side === "buy" ? "매수" : "매도"} ${pct(f)}${now ? " 지금" : ""}`,
+            () =>
+              this.intent({ kind: "place_limit", side, fraction: f, price: this.space.real(price) }),
+            side,
+          );
+        }
+      }
+    }
+    if (!items.length) return;
+    const stage = this.menu.parentElement?.getBoundingClientRect();
+    put(this.menu, 
+      h("div", { class: "menu-head" }, `${this.space.fmt(price)} · ${this.space.distance(price, cur)}`),
+      h("div", { class: "menu-grid" }, ...items),
+    );
+    this.menu.hidden = false;
+    const w = this.menu.offsetWidth;
+    const hgt = this.menu.offsetHeight;
+    const left = x - (stage?.left ?? 0) - w / 2;
+    const top = y - (stage?.top ?? 0) - hgt - 12;
+    this.menu.style.left = `${Math.max(6, Math.min((stage?.width ?? w) - w - 6, left))}px`;
+    this.menu.style.top = `${Math.max(6, top < 6 ? y - (stage?.top ?? 0) + 16 : top)}px`;
+  }
+
+  // ── render ───────────────────────────────────────────────────────────────
+  private refresh(): void {
+    this.drawState();
+    this.renderHeader();
+    const s = this.view.session;
+    if (s.phase === "issued") this.renderPlan();
+    else if (s.phase === "trading") this.renderTrading();
+    else this.renderScore();
+  }
+
+  private renderHeader(): void {
+    const s = this.view.session;
+    const p = s.problem;
+    const mask = this.masked();
+    const title = mask.symbol
+      ? `${MARKET_LABEL[p.market]} · 종목 가림`
+      : `${p.name || p.tv_symbol}`;
+    const leader =
+      s.leader && !mask.symbol && p.market !== "crypto" ? `${s.leader.theme_label} ${s.leader.rank}위` : null;
+    const style = s.style === "scalp" ? "단타" : "스윙";
+    put(this.header, 
+      h(
+        "div",
+        { class: "top-row" },
+        h("button", { type: "button", class: "back", "aria-label": "처음 화면", onclick: () => this.goHome() }, "‹"),
+        h(
+          "div",
+          { class: "title" },
+          h("b", {}, title),
+          h(
+            "span",
+            { class: "meta" },
+            [style, MARKET_LABEL[p.market], leader, this.space.masked ? "가격 가림" : null]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        ),
+        h("span", { class: "cursor", title: "지금 시각" }, this.cursorLabel(s.cursor_s)),
+      ),
+      seg(
+        this.view.server.chart_resolutions.map((r) => [r, RES_LABEL[r] ?? r] as const),
+        this.res,
+        (r) => void this.changeRes(r),
+        { small: true },
+      ),
+      this.ind.chips(),
+    );
+  }
+
+  private section(title: string, ...children: (HTMLElement | string | null | false)[]): HTMLElement {
+    return h("section", {}, h("h3", {}, title), ...children);
+  }
+
+  private renderPlan(): void {
+    const d = this.draft;
+    if (!d) return;
+    const s = this.view.session;
+    const preset = s.preset;
+    const setup = s.problem.setup;
+    const cur = this.cv.current() ?? 0;
+    const exits: (readonly [string, string])[] = preset.horizons.map(
+      (n) => [`h:${n}`, `${n}일`] as const,
+    );
+    for (const rule of preset.trend_exits) {
+      exits.push([`r:${rule}`, `${rule === "ma20" ? "20" : "10"}일선 이탈까지`] as const);
+    }
+    const ew = weights(d.entries.length);
+    const tw = weights(d.targets.length);
+    const sign = d.side === "long" ? 1 : -1;
+    const avgEntry = d.entries.reduce((sum, p, i) => sum + p * (ew[i] ?? 0), 0) / 100;
+    const risk = d.stop != null && !d.noStop ? Math.abs(avgEntry - d.stop) : null;
+    const levelRow = (label: string, cls: string, price: number, extra: string, id?: string) =>
+      h(
+        "div",
+        { class: `lvl ${cls}` },
+        h("span", { class: "k" }, label),
+        h("b", {}, this.space.fmt(price)),
+        h("span", { class: "muted" }, extra),
+        id
+          ? h("button", { type: "button", class: "x", "aria-label": `${label} 지우기`, onclick: () => this.setDraft(removeDraft(d, id)) }, "×")
+          : null,
+      );
+    const levels = h(
+      "div",
+      { class: "levels" },
+      ...d.entries.map((p, i) =>
+        levelRow(`진입 ${ew[i]}%`, d.side === "long" ? "buy" : "sell", p, this.space.distance(p, cur), d.entries.length > 1 ? `pe${i}` : undefined),
+      ),
+      d.noStop
+        ? h("div", { class: "lvl stop" }, h("span", { class: "k" }, "손절"), h("b", {}, "없음 (1R = 2ATR)"))
+        : d.stop != null
+          ? levelRow("손절", "stop", d.stop, risk ? `1R ${this.space.fmt(risk)} · ${((risk / avgEntry) * 100).toFixed(2)}%` : "")
+          : null,
+      ...d.targets.map((p, i) =>
+        levelRow(
+          `목표 ${tw[i]}%`,
+          d.side === "long" ? "sell" : "buy",
+          p,
+          risk ? `${(((p - avgEntry) * sign) / risk).toFixed(1)}R` : "",
+          `pt${i}`,
+        ),
+      ),
+    );
+    const atr = this.atr();
+    const problem = draftProblem(d);
+    put(this.panel, 
+      this.section(
+        "계획",
+        h(
+          "div",
+          { class: "field" },
+          h("span", { class: "k" }, s.style === "scalp" ? "큰 흐름 (4시간·1시간)" : "큰 흐름 (주·일봉)"),
+          seg(VIEW_TREND, d.trend, (v) => this.setDraft({ ...d, trend: v })),
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("span", { class: "k" }, s.style === "scalp" ? "오늘 (D0 종가 vs 시가)" : "앞으로"),
+          seg(VIEW_TREND, d.today, (v) => this.setDraft({ ...d, today: v })),
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("span", { class: "k" }, "방향"),
+          seg(
+            [
+              ["long", "롱 (사서 팔기)"],
+              ["short", "숏"],
+            ] as const,
+            d.side,
+            (v) => v !== d.side && this.setDraft(flipSide(d, this.space)),
+          ),
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("span", { class: "k" }, "판단 봉 (빨리 감기 단위)"),
+          seg(
+            this.view.server.decision_resolutions.map((r) => [r, RES_LABEL[r] ?? r] as const),
+            d.decision,
+            (v) => this.setDraft({ ...d, decision: v }),
+            { small: true },
+          ),
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("span", { class: "k" }, "평가 기간"),
+          seg(exits, d.exit, (v) => this.setDraft({ ...d, exit: v }), { small: true }),
+        ),
+      ),
+      setup
+        ? this.section(
+            `셋업 · ${setup.label}`,
+            // Random swing: the condition names the theme — hidden with the symbol mask.
+            this.masked().symbol && setup.setup === "none"
+              ? null
+              : h("ul", { class: "conds" }, ...setup.conditions.map((c) => h("li", {}, c))),
+            h("p", { class: "muted small" }, setup.backtest),
+            h("p", { class: "muted small" }, `기준 규칙: ${setup.reference_rule}`),
+            h(
+              "div",
+              { class: "field" },
+              h("span", { class: "k" }, "손절 정하기"),
+              h(
+                "div",
+                { class: "seg small" },
+                ...setup.stops.map((c) =>
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      onclick: () =>
+                        this.setDraft(
+                          c.ratio == null
+                            ? { ...d, noStop: true, stop: null }
+                            : { ...d, noStop: false, stop: this.space.round(cur * c.ratio) },
+                        ),
+                    },
+                    c.label,
+                  ),
+                ),
+              ),
+              setup.stop_note ? h("p", { class: "muted small" }, setup.stop_note) : null,
+            ),
+          )
+        : null,
+      this.section(
+        "가격",
+        levels,
+        h(
+          "div",
+          { class: "row" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn",
+              disabled: d.entries.length >= MAX_ENTRIES,
+              onclick: () => this.setDraft({ ...d, entries: [...d.entries, this.space.round(cur - sign * 0.25 * atr)] }),
+            },
+            "+ 진입",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn",
+              disabled: d.targets.length >= MAX_TARGETS,
+              onclick: () => this.setDraft({ ...d, targets: [...d.targets, this.space.round(Math.max(...d.entries) + sign * atr)] }),
+            },
+            "+ 목표",
+          ),
+          d.noStop
+            ? h("button", { type: "button", class: "btn", onclick: () => this.setDraft({ ...d, noStop: false, stop: this.space.round(cur - sign * atr) }) }, "+ 손절")
+            : null,
+        ),
+        h("p", { class: "muted small" }, `선을 끌어 가격을 옮기고, 차트를 길게 눌러 그 가격에 선을 더합니다. ATR ${this.space.fmt(atr)}`),
+      ),
+      h("div", { class: "sticky" }, problem ? h("p", { class: "warn small" }, problem) : null, h("button", { type: "button", class: "btn pri wide", disabled: !!problem, onclick: () => this.lockPlan() }, "계획 잠그기")),
+    );
+  }
+
+  private renderTrading(): void {
+    const s = this.view.session;
+    const live = s.live;
+    const server = this.view.server;
+    const p = prefs();
+    const done = server.at_end;
+    const stat = (label: string, value: string, cls = "") =>
+      h("div", { class: "stat" }, h("span", {}, label), h("b", { class: cls }, value));
+    const pending = live?.pending ?? [];
+    put(this.panel, 
+      h(
+        "div",
+        { class: "stats" },
+        stat("보유", pct(Math.abs(live?.position_units ?? 0))),
+        stat("평단", live?.average_price != null && live.position_units !== 0 ? this.space.fmt(this.space.disp(live.average_price)) : "—"),
+        stat("평가", signedR(live?.unrealized_r ?? 0, 1), tone(live?.unrealized_r)),
+        stat("실현", signedR(live?.realized_r ?? 0, 1), tone(live?.realized_r)),
+      ),
+      this.section(
+        `진행 · ${RES_LABEL[s.plan?.decision_resolution ?? ""] ?? ""}봉 단위`,
+        h(
+          "div",
+          { class: "row" },
+          h("button", { type: "button", class: "btn pri", disabled: done, onclick: () => this.stepOne() }, "한 봉 ▶"),
+          h(
+            "button",
+            { type: "button", class: `btn${this.auto ? " on" : ""}`, disabled: done && !this.auto, onclick: () => void this.toggleAuto() },
+            this.auto ? "멈춤 ⏸" : "빨리 감기 ⏩",
+          ),
+        ),
+        seg(
+          Object.entries(SPEEDS).map(([k, v]) => [k, v.label] as const),
+          p.speed,
+          (v) => (savePrefs({ speed: v }), this.refresh()),
+          { small: true },
+        ),
+        h(
+          "div",
+          { class: "row wrap" },
+          h("span", { class: "chipnote" }, "체결되면 멈춤"),
+          toggle("선 가까이 오면 멈춤", p.near, (v) => (savePrefs({ near: v }), this.refresh())),
+          isDaily(s.plan?.decision_resolution ?? "")
+            ? null
+            : toggle("새 장이면 멈춤", p.newDay, (v) => (savePrefs({ newDay: v }), this.refresh())),
+        ),
+        done ? h("p", { class: "warn small" }, "평가 기간이 끝났습니다. 판 끝내기로 채점하세요.") : null,
+      ),
+      this.section(
+        "주문",
+        h(
+          "div",
+          { class: "trade" },
+          ...(["buy", "sell"] as const).map((side) =>
+            h(
+              "div",
+              { class: "row" },
+              ...[0.25, 0.5, 1].map((f) =>
+                h(
+                  "button",
+                  { type: "button", class: `btn ${side}`, disabled: done, onclick: () => this.intent({ kind: side, fraction: f }) },
+                  `${side === "buy" ? "매수" : "매도"} ${pct(f)}`,
+                ),
+              ),
+            ),
+          ),
+        ),
+        h("p", { class: "muted small" }, "지금 봉 종가로 체결. 차트를 길게 누르면 그 가격에 지정가, 선을 끌어 옮기거나 현재가 너머로 놓으면 바로 체결."),
+        pending.length || live?.stop != null
+          ? h(
+              "ul",
+              { class: "orders" },
+              ...pending.map((o) =>
+                h(
+                  "li",
+                  { class: o.units > 0 ? "buy" : "sell" },
+                  `${o.units > 0 ? "매수" : "매도"} ${pct(Math.abs(o.units))} · ${this.space.fmt(this.space.disp(o.price))} ${o.kind === "target" ? "(청산)" : ""}`,
+                  h("button", { type: "button", class: "x", "aria-label": "주문 취소", disabled: done, onclick: () => this.intent({ kind: "cancel", order_id: o.order_id }) }, "×"),
+                ),
+              ),
+              live?.stop != null ? h("li", { class: "stop" }, `손절 · ${this.space.fmt(this.space.disp(live.stop))}`) : null,
+            )
+          : null,
+      ),
+      this.section("기록", h("ol", { class: "log" }, ...this.log.map((t) => h("li", {}, t)))),
+      h("div", { class: "sticky" }, h("button", { type: "button", class: `btn wide ${done ? "pri" : ""}`, onclick: () => this.finish() }, "판 끝내기 · 채점")),
+    );
+  }
+
+  private renderScore(): void {
+    const s = this.view.session;
+    const score = s.score;
+    const p = s.problem;
+    const ex = score?.execution;
+    const reasons: string[] = [];
+    if (ex) {
+      if (ex.off_plan_fills) reasons.push(`계획 밖 체결 ${ex.off_plan_fills}`);
+      if (ex.stop_widened) reasons.push(`손절 넓힘 ${ex.stop_widened}`);
+      if (ex.cancels) reasons.push(`취소 ${ex.cancels}`);
+      if (ex.order_moves) reasons.push(`주문 옮김 ${ex.order_moves}`);
+      if (ex.new_limits) reasons.push(`새 지정가 ${ex.new_limits}`);
+    }
+    const big = score?.big_picture;
+    const call = (label: string, c: { correct: boolean | null; actual_move_atr: number | null } | undefined) =>
+      c
+        ? h(
+            "li",
+            {},
+            `${label}: ${c.correct == null ? "판정 없음" : c.correct ? "맞음" : "틀림"}`,
+            c.actual_move_atr != null ? h("span", { class: "muted" }, ` (${c.actual_move_atr > 0 ? "+" : ""}${c.actual_move_atr.toFixed(2)} ATR)`) : null,
+          )
+        : null;
+    const big3 = (label: string, value: string, cls = "") =>
+      h("div", { class: "stat" }, h("span", {}, label), h("b", { class: cls }, value));
+    put(this.panel, 
+      this.section(
+        "채점",
+        h(
+          "p",
+          { class: "reveal" },
+          h("b", {}, `${p.name} `),
+          h("span", { class: "muted" }, `${p.tv_symbol} · ${dateLabel(p.day)}`),
+        ),
+        s.leader
+          ? h(
+              "p",
+              { class: "muted small" },
+              `${s.leader.theme_label} 대장 ${s.leader.rank}위 (그날 기준${s.leader.top.length ? ` · 1~3위 ${s.leader.top.join(", ")}` : ""})`,
+            )
+          : null,
+        h(
+          "div",
+          { class: "stats" },
+          big3("실제", signedR(ex?.actual_r), tone(ex?.actual_r)),
+          big3("계획대로", signedR(ex?.plan_r), tone(ex?.plan_r)),
+          big3("차이", signedR(ex?.diff_r), tone(ex?.diff_r)),
+        ),
+        ex
+          ? h(
+              "p",
+              { class: ex.adherent ? "ok" : "warn" },
+              ex.adherent ? "계획대로 매매했습니다." : `계획 이탈 · ${reasons.join(" · ") || "기타"}`,
+            )
+          : null,
+        ex && !ex.traded ? h("p", { class: "muted small" }, "체결이 없었습니다.") : null,
+      ),
+      big
+        ? this.section(
+            "큰 그림",
+            h(
+              "ul",
+              { class: "plain" },
+              call(s.style === "scalp" ? "오늘 방향" : "D1 방향", big.d0),
+              ...big.followups.map((f, i) => call(`D${i + 1}`, f)),
+              big.conclusion_held != null
+                ? h("li", {}, `${big.conclusion_days}일 결론: ${big.conclusion_held ? "유지" : "깨짐"}`)
+                : null,
+              score?.day_type ? h("li", { class: "muted" }, `D0 성격: ${DAY_TYPE[score.day_type] ?? score.day_type}`) : null,
+            ),
+          )
+        : null,
+      score?.reference
+        ? this.section(
+            "기준 규칙과 비교",
+            h("p", { class: "muted small" }, score.reference.rule),
+            h(
+              "div",
+              { class: "stats" },
+              big3("규칙", signedR(score.reference.r), tone(score.reference.r)),
+              big3("나 (규칙 1R)", signedR(score.reference.user_r_in_rule_units), tone(score.reference.user_r_in_rule_units)),
+              big3("차이", signedR(score.reference.diff_r), tone(score.reference.diff_r)),
+            ),
+          )
+        : null,
+      score?.luck && score.luck.samples
+        ? this.section(
+            "운",
+            h(
+              "p",
+              { class: "small" },
+              `같은 판 무작위 진입 ${score.luck.samples}번 중 계획 ${score.luck.plan_percentile?.toFixed(0) ?? "—"} 백분위 · 실제 ${score.luck.actual_percentile?.toFixed(0) ?? "—"} 백분위`,
+            ),
+          )
+        : null,
+      score?.warnings.length ? this.section("알림", h("ul", { class: "plain small" }, ...score.warnings.map((w) => h("li", {}, w)))) : null,
+      h(
+        "div",
+        { class: "sticky row" },
+        h("button", { type: "button", class: "btn wide", onclick: () => this.goHome() }, "처음 화면"),
+      ),
+    );
+  }
+}

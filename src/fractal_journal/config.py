@@ -89,6 +89,11 @@ class Settings(BaseSettings):
         default=Path("/home/lee/trading-ta-knowledge/out/toss_1m_cache"),
         validation_alias="TRFJ_TOSS_MINUTE_CACHE_DIR",
     )
+    # Built mobile web app (mobile/dist, `bun run build` in mobile/), served at /m/.
+    mobile_app_dir: Path = Field(
+        default=Path(__file__).resolve().parents[2] / "mobile" / "dist",
+        validation_alias="TRFJ_MOBILE_APP_DIR",
+    )
     hermes_python_path: Path = Field(
         default=Path("/home/lee/hermes-agent/venv/bin/python3"),
         validation_alias="TRFJ_HERMES_PYTHON_PATH",

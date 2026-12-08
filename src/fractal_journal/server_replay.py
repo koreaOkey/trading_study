@@ -95,6 +95,16 @@ YAHOO_SOURCE = "yahoo_1d"
 SWING_HISTORY_DAYS = 80
 
 
+class ServerOptionsCreate(BaseModel):
+    """Display options asked for; ``mask_price`` None = on for crypto only."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    mask_symbol: bool = False
+    mask_date: bool = False
+    mask_price: bool | None = None
+
+
 class ServerSessionCreate(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
@@ -102,7 +112,7 @@ class ServerSessionCreate(BaseModel):
     style: PracticeStyle = PracticeStyle.SCALP
     mode: IssueMode = "random"
     setup: SetupChoice = "any"
-    options: ServerOptions | None = None
+    options: ServerOptionsCreate | None = None
 
 
 class ServerPlanCreate(BaseModel):
@@ -169,6 +179,10 @@ class ServerInfo(BaseModel):
     last_cursor_s: int | None  # where trading ends (evaluation end)
     at_end: bool
     atr_price: float | None  # daily ATR in price (near-line band = 0.3×)
+    # Price shown as 100 when the price mask is on: the D0 open for swing
+    # (D0 is visible at the start), the close before D0 for scalp (the D0
+    # open itself would leak the opening gap before it is revealed).
+    ref_price: float | None = None
 
 
 class ServerView(BaseModel):
@@ -412,7 +426,14 @@ class ServerReplay:
             problem = self._scalp_problem(market, payload.mode, played)
         if problem is None:
             raise PracticeError(PracticeErrorCode.NO_PROBLEM)
-        options = payload.options or ServerOptions(mask_price=market == "crypto")
+        asked = payload.options or ServerOptionsCreate()
+        options = ServerOptions(
+            mask_symbol=asked.mask_symbol,
+            mask_date=asked.mask_date,
+            mask_price=market == "crypto"
+            if asked.mask_price is None
+            else asked.mask_price,
+        )
         start = problem.windows[1 if payload.style is PracticeStyle.SWING else 0]
         session = PracticeSession(
             session_id=secrets.token_hex(12),
@@ -628,12 +649,26 @@ class ServerReplay:
             and session.cursor_s is not None
             and session.cursor_s >= last,
             atr_price=self._atr_price(session),
+            ref_price=self._ref_price(session),
         )
 
     def view(self, session: PracticeSession) -> ServerView:
         return ServerView(
             session=self.practice.view(session), server=self.info(session)
         )
+
+    def _ref_price(self, session: PracticeSession) -> float | None:
+        problem = session.problem
+        d0_open = int(problem.windows[0].open_utc.timestamp())
+        if problem.swing is not None:
+            rows = self.feed_rows(session)
+            first = next((r for r in rows if r[0] >= d0_open), None)
+            return first[1] if first else None
+        history = self._history(session, "D" if self._daily_feed(problem) else "1")
+        if history:
+            return float(history[-1][4])
+        rows = self.feed_rows(session)
+        return rows[0][1] if rows else None
 
     def _atr_price(self, session: PracticeSession) -> float | None:
         problem = session.problem

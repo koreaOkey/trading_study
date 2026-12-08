@@ -1,0 +1,225 @@
+// Server shapes (src/fractal_journal/server_replay.py, practice_models.py).
+
+export type Market = "kr" | "us" | "crypto";
+export type Phase = "issued" | "trading" | "finished";
+/** [time_s (UTC), open, high, low, close, volume] */
+export type Bar = [number, number, number, number, number, number];
+
+export interface ChartBars {
+  res: string;
+  cursor_s: number;
+  bars: Bar[];
+  history_count: number;
+  partial_last: boolean;
+  d0_open_s: number;
+  tz: string;
+}
+
+export interface PlanLevel {
+  price: number;
+  weight: number;
+}
+
+export interface PendingOrder {
+  order_id: string;
+  kind: "entry" | "target";
+  price: number;
+  units: number;
+  weight: number;
+}
+
+export interface Fill {
+  time_s: number;
+  price: number;
+  units: number;
+  source: string;
+  order_id: string | null;
+  gap: boolean;
+}
+
+export interface LiveState {
+  bar_count: number;
+  last_bar_time_s: number | null;
+  last_close: number | null;
+  position_units: number;
+  average_price: number | null;
+  stop: number | null;
+  pending: PendingOrder[];
+  fills: Fill[];
+  r_unit: number | null;
+  realized_r: number | null;
+  unrealized_r: number | null;
+  hold_end_s: number;
+  hold_ended: boolean;
+}
+
+export interface TradePlan {
+  trend: string;
+  today: string;
+  side: "long" | "short" | "watch";
+  entries: PlanLevel[];
+  stop: number | null;
+  targets: PlanLevel[];
+  horizon_days: number;
+  decision_resolution: string;
+  exit_rule: string;
+  no_stop: boolean;
+}
+
+export interface StylePreset {
+  style: "scalp" | "swing";
+  label: string;
+  decision_resolutions: string[];
+  horizons: number[];
+  default_horizon: number;
+  trend_exits: string[];
+  trend_cap_days: number | null;
+}
+
+export interface StopChoice {
+  key: string;
+  label: string;
+  ratio: number | null;
+}
+
+export interface SetupInfo {
+  setup: string;
+  label: string;
+  conditions: string[];
+  backtest: string;
+  default_horizon: number;
+  recommend_trend_exit: boolean;
+  reference_rule: string;
+  stops: StopChoice[];
+  stop_note: string;
+  decision_resolutions: string[];
+}
+
+export interface Window {
+  day: string;
+  open_utc: string;
+  close_utc: string;
+}
+
+export interface PublicProblem {
+  problem_id: string;
+  market: Market;
+  style: "scalp" | "swing";
+  tv_symbol: string;
+  name: string;
+  day: string;
+  windows: Window[];
+  setup: SetupInfo | null;
+}
+
+export interface LeaderInfo {
+  theme_key: string;
+  theme_label: string;
+  rank: number;
+  score: number | null;
+  beta60: number | null;
+  top: string[];
+  basis: string;
+}
+
+export interface DirectionCall {
+  predicted: string;
+  actual_move_atr: number | null;
+  correct: boolean | null;
+}
+
+export interface SessionScore {
+  scored_resolution: string;
+  big_picture: {
+    trend: string;
+    today: string;
+    d0: DirectionCall;
+    followups: DirectionCall[];
+    conclusion_days: number;
+    conclusion_held: boolean | null;
+  };
+  execution: {
+    actual_r: number | null;
+    plan_r: number | null;
+    diff_r: number | null;
+    off_plan_fills: number;
+    stop_widened: number;
+    stop_tightened: number;
+    cancels: number;
+    adherent: boolean;
+    traded: boolean;
+    order_moves: number;
+    new_limits: number;
+  };
+  luck: {
+    samples: number;
+    plan_percentile: number | null;
+    actual_percentile: number | null;
+    random_mean_r: number | null;
+  } | null;
+  reference: {
+    rule: string;
+    r: number | null;
+    user_r_in_rule_units: number | null;
+    diff_r: number | null;
+    exit_reason: string | null;
+  } | null;
+  day_type: string;
+  warnings: string[];
+  live: LiveState;
+}
+
+export interface ServerOptions {
+  mask_symbol: boolean;
+  mask_date: boolean;
+  mask_price: boolean;
+}
+
+export interface SessionView {
+  session_id: string;
+  phase: Phase;
+  style: "scalp" | "swing";
+  preset: StylePreset;
+  problem: PublicProblem;
+  plan: TradePlan | null;
+  live: LiveState | null;
+  score: SessionScore | null;
+  day_type: string | null;
+  feed: string;
+  cursor_s: number | null;
+  server_options: ServerOptions | null;
+  issue_mode: string | null;
+  leader: LeaderInfo | null;
+  price_source: string | null;
+}
+
+export interface ServerInfo {
+  decision_resolutions: string[];
+  chart_resolutions: string[];
+  hold_end_s: number | null;
+  last_cursor_s: number | null;
+  at_end: boolean;
+  atr_price: number | null;
+  ref_price: number | null;
+}
+
+export interface ServerView {
+  session: SessionView;
+  server: ServerInfo;
+}
+
+export interface StepResult extends ServerView {
+  stopped_by: string;
+  moved_bars: number;
+  new_fills: Fill[];
+  chart: ChartBars | null;
+}
+
+export interface SessionSummary {
+  session_id: string;
+  phase: Phase;
+  style: "scalp" | "swing";
+  market: Market;
+  created_at_utc: string;
+  cursor_s: number | null;
+}

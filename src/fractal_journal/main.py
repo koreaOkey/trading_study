@@ -1,11 +1,13 @@
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated, ClassVar
+from pathlib import Path
+from typing import Annotated, Any, ClassVar
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from fractal_journal.ai_review import DecisionReviewResult, DecisionReviewStatus
@@ -819,6 +821,7 @@ def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
     _install_practice_error_handlers(app)
     _register_practice_read_routes(app, services)
     _register_server_replay_routes(app, services)
+    _mount_mobile_app(app, services.settings.mobile_app_dir)
 
     @app.post("/api/practice/sessions", status_code=status.HTTP_201_CREATED)
     def create_practice_session(
@@ -985,6 +988,21 @@ def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
     @app.post("/api/practice/server/sessions/{session_id}/finish")
     def server_finish(session_id: str, _: Annotated[None, write]) -> ServerView:
         return replay.view(replay.finish(session_id))
+
+
+class _NoCacheStatic(StaticFiles):
+    """Static files that the phone always revalidates (no stale app shell)."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:  # noqa: ANN401
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+def _mount_mobile_app(app: FastAPI, directory: Path) -> None:
+    """Mobile web app at /m/ (only when built; the API works without it)."""
+    if (directory / "index.html").is_file():
+        app.mount("/m", _NoCacheStatic(directory=directory, html=True), name="mobile")
 
 
 AuthDependency = Callable[[str | None, str | None], None]

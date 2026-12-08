@@ -1,0 +1,140 @@
+// Tiny DOM helpers (no framework).
+
+type Child = Node | string | number | null | undefined | false;
+type Props = Record<string, unknown>;
+
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Props = {},
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") el.className = String(value);
+    else if (key.startsWith("on") && typeof value === "function") {
+      el.addEventListener(key.slice(2), value as EventListener);
+    } else if (key in el && key !== "list" && key !== "style") {
+      (el as unknown as Record<string, unknown>)[key] = value;
+    } else el.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(typeof child === "number" ? String(child) : child);
+  }
+  return el;
+}
+
+/** replaceChildren that skips null / false children. */
+export function put(el: Element, ...children: Child[]): void {
+  el.replaceChildren(
+    ...children.flatMap((c) =>
+      c === null || c === undefined || c === false ? [] : [typeof c === "number" ? String(c) : c],
+    ),
+  );
+}
+
+/** Segmented control: one button per option, `value` highlighted. */
+export function seg<T extends string>(
+  options: readonly (readonly [T, string])[],
+  value: T | null,
+  onPick: (value: T) => void,
+  opts: { disabled?: (value: T) => boolean; small?: boolean } = {},
+): HTMLElement {
+  return h(
+    "div",
+    { class: `seg${opts.small ? " small" : ""}`, role: "group" },
+    ...options.map(([key, label]) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: key === value ? "on" : "",
+          "aria-pressed": key === value ? "true" : "false",
+          disabled: opts.disabled?.(key) ?? false,
+          onclick: () => onPick(key),
+        },
+        label,
+      ),
+    ),
+  );
+}
+
+export function toggle(label: string, on: boolean, onChange: (on: boolean) => void): HTMLElement {
+  return h(
+    "button",
+    {
+      type: "button",
+      class: `tog${on ? " on" : ""}`,
+      "aria-pressed": on ? "true" : "false",
+      onclick: () => onChange(!on),
+    },
+    label,
+  );
+}
+
+let toastTimer = 0;
+
+export function toast(text: string, kind: "error" | "info" = "error"): void {
+  let el = document.getElementById("toast");
+  if (!el) {
+    el = h("div", { id: "toast", role: "status", "aria-live": "polite" });
+    document.body.append(el);
+  }
+  el.textContent = text;
+  el.className = `toast ${kind} show`;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el?.classList.remove("show"), 3200);
+}
+
+export function signedR(value: number | null | undefined, digits = 2): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${Math.abs(value).toFixed(digits)}R`;
+}
+
+export function tone(value: number | null | undefined): string {
+  if (value == null) return "";
+  return value > 0.005 ? "up" : value < -0.005 ? "down" : "";
+}
+
+interface Prefs {
+  speed: string;
+  near: boolean;
+  newDay: boolean;
+  res: Record<string, string>;
+  market: string;
+  style: string;
+  mode: Record<string, string>;
+  setup: string;
+  maskSymbol: boolean;
+  maskDate: boolean;
+  maskPrice: string;
+}
+
+const PREFS_KEY = "trfj.prefs";
+const DEFAULT_PREFS: Prefs = {
+  speed: "normal",
+  near: false,
+  newDay: true,
+  res: {},
+  market: "any",
+  style: "scalp",
+  mode: { scalp: "random", swing: "random" },
+  setup: "any",
+  maskSymbol: false,
+  maskDate: false,
+  maskPrice: "crypto",
+};
+
+export function prefs(): Prefs {
+  try {
+    return { ...DEFAULT_PREFS, ...(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs>) };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+export function savePrefs(patch: Partial<Prefs>): void {
+  localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs(), ...patch }));
+}
