@@ -247,3 +247,18 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .toast.error { background: var(--bad); color: #fff; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+
+/* ⏩ with the multiplier, 배속 button, trade-done card */
+.ff small { font-size: 11px; margin-left: 3px; font-weight: 700; opacity: .9; }
+.sheet-row .btn.mult { padding: 0 8px; font-size: 12.5px; min-width: 0; }
+.fsbar .mult { font-size: 12.5px; }
+.donecard {
+  position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%); z-index: 12; min-width: 260px; max-width: calc(100% - 32px);
+  display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 14px; text-align: center;
+  background: color-mix(in srgb, var(--surface) 92%, transparent); border: 1px solid var(--accent); box-shadow: 0 8px 30px rgb(0 0 0 / .45);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+.donecard b { font-size: 17px; }
+.donecard .row { display: flex; gap: 8px; justify-content: center; }
+.donecard .btn { min-height: 38px; flex: 1; }
+.afterexit { margin-top: 6px; line-height: 1.5; }

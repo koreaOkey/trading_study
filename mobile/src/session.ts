@@ -73,10 +73,12 @@ const DAY_TYPE: Record<string, string> = {
 };
 const SPEEDS: Record<string, { n: number | null; delay: number; label: string }> = {
   slow: { n: 1, delay: 450, label: "느리게" },
-  normal: { n: 1, delay: 150, label: "보통" },
-  fast: { n: 5, delay: 100, label: "빠르게" },
+  normal: { n: 1, delay: 150, label: "배속" }, // × prefs.mult (the ⏩ button)
   jump: { n: null, delay: 0, label: "한 번에" },
 };
+const MULTS = [1, 2, 4, 8, 16];
+const speedKey = (): string => (SPEEDS[prefs().speed] ? prefs().speed : "normal");
+const reducedMotion = (): boolean => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const CRYPTO_STOPS = [
   ["", "없음"],
   ["+1h", "+1시간"],
@@ -107,6 +109,7 @@ export class SessionScreen {
   private draft: Draft | null = null;
   private auto = false;
   private queue: Promise<unknown> = Promise.resolve();
+  private stageEl!: HTMLElement;
   private log: string[] = [];
   private header!: HTMLElement;
   private panel!: HTMLElement;
@@ -175,7 +178,7 @@ export class SessionScreen {
     this.sheetDrag(grab);
     this.sheetDrag(this.sheetRow);
     window.addEventListener("resize", this.onResize);
-    const stage = h("div", { class: "stage" }, box, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar);
+    const stage = (this.stageEl = h("div", { class: "stage" }, box, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar));
     this.sess = h("div", { class: "sess" }, this.header, stage, h("div", { class: "sheet-space" }), this.panel);
     put(this.root, this.sess);
     this.cv = new ChartView(box, layer, bubble, future, {
@@ -370,7 +373,8 @@ export class SessionScreen {
     put(
       this.fsbar,
       trading ? h("button", { type: "button", class: "pri", onclick: () => this.stepOne() }, "한 봉 ▶") : null,
-      trading ? h("button", { type: "button", onclick: () => void this.toggleAuto() }, this.auto ? "⏸" : "⏩") : null,
+      trading ? this.ffButton("") : null,
+      trading ? h("button", { type: "button", class: "mult", "aria-label": "배속 바꾸기", onclick: () => this.cycleMult() }, "배속") : null,
       h("button", { type: "button", "aria-label": "전체 화면 끝", onclick: () => this.toggleFull() }, "⤡"),
     );
   }
@@ -508,7 +512,7 @@ export class SessionScreen {
     }));
   }
 
-  private async loadChart(): Promise<void> {
+  private async loadChart(revealFrom: number | null = null): Promise<void> {
     const chart = await api<ChartBars>(
       "GET",
       `/sessions/${this.id}/chart?res=${encodeURIComponent(this.res)}`,
@@ -526,8 +530,24 @@ export class SessionScreen {
     });
     this.ind.setResolution(this.res);
     const visible = isDaily(this.res) ? 120 : 100;
-    this.cv.setBars(data, visible);
-    this.cv.setFuture(this.view.session.phase !== "finished" && !this.view.server.at_end);
+    const rest = revealFrom == null ? [] : data.filter((d) => (d.time as number) > revealFrom);
+    if (!rest.length || reducedMotion()) {
+      this.cv.setBars(data, visible);
+      this.cv.setFuture(this.view.session.phase !== "finished" && !this.view.server.at_end);
+      this.drawState();
+      return;
+    }
+    // Reveal: the bars after the cursor flow in over ~1.5 s.
+    this.cv.setBars(data.slice(0, data.length - rest.length), visible);
+    this.cv.setFuture(false);
+    this.drawState();
+    const chunks = Math.min(15, rest.length);
+    const per = Math.ceil(rest.length / chunks);
+    for (let i = 0; i < rest.length; i += per) {
+      this.cv.mergeBars(rest.slice(i, i + per));
+      this.cv.chart.timeScale().scrollToRealTime();
+      await sleep(1500 / chunks);
+    }
     this.drawState();
   }
 
@@ -599,7 +619,56 @@ export class SessionScreen {
         : null;
     this.cv.setAverage(avg);
     const fills = (s.phase === "finished" ? s.score?.live?.fills : live?.fills) ?? live?.fills ?? [];
-    this.cv.setMarkers(this.markers(fills));
+    const marks = this.markers(fills);
+    const after = this.afterExit();
+    if (after) {
+      marks.push({ time: after.hi.time, price: after.hi.price, buy: false, text: "청산 뒤 최고", extreme: true });
+      marks.push({ time: after.lo.time, price: after.lo.price, buy: true, text: "청산 뒤 최저", extreme: true });
+    }
+    this.cv.setMarkers(marks);
+  }
+
+  /**
+   * Finished trade that went back to flat before the evaluation end: the highest
+   * and lowest bar after the last exit, and what holding on would have meant in R
+   * (from the average exit price, in the session's 1R).
+   */
+  private afterExit(): {
+    hi: { time: number; price: number };
+    lo: { time: number; price: number };
+    missedR: number | null;
+    avoidedR: number | null;
+  } | null {
+    const s = this.view.session;
+    const live = s.score?.live ?? s.live;
+    if (s.phase !== "finished" || !live || !s.plan || s.plan.side === "watch") return null;
+    if (Math.abs(live.position_units) > 1e-6) return null;
+    const sign = s.plan.side === "long" ? 1 : -1;
+    const exits = live.fills.filter((f) => f.units * sign < 0 && f.source !== "hold_end");
+    const last = exits[exits.length - 1];
+    if (!last) return null;
+    const t0 = chartTime(this.res, last.time_s, this.tz);
+    const bars = this.cv.bars().filter((d) => (d.time as number) > t0);
+    if (!bars.length) return null;
+    let hi = bars[0]!;
+    let lo = bars[0]!;
+    for (const b of bars) {
+      if (b.high > hi.high) hi = b;
+      if (b.low < lo.low) lo = b;
+    }
+    const size = exits.reduce((a, f) => a + Math.abs(f.units), 0);
+    const exitAvg = size ? exits.reduce((a, f) => a + f.price * Math.abs(f.units), 0) / size : last.price;
+    const unit = live.r_unit;
+    const hiReal = this.space.real(hi.high);
+    const loReal = this.space.real(lo.low);
+    const fav = sign > 0 ? hiReal - exitAvg : exitAvg - loReal; // further in my direction
+    const adv = sign > 0 ? exitAvg - loReal : hiReal - exitAvg; // against me
+    return {
+      hi: { time: hi.time as number, price: hi.high },
+      lo: { time: lo.time as number, price: lo.low },
+      missedR: unit ? Math.max(0, fav) / unit : null,
+      avoidedR: unit ? Math.max(0, adv) / unit : null,
+    };
   }
 
   private markers(fills: Fill[]): Marker[] {
@@ -646,6 +715,113 @@ export class SessionScreen {
     const fills = view.session.live?.fills ?? [];
     for (const fill of fills.slice(before)) this.logFill(fill);
     this.refresh();
+    if (fills.length > before) this.checkDone();
+  }
+
+  // ── ⏩ 배속 ────────────────────────────────────────────────────────────
+  /** ⏩ / ⏸ with the multiplier; a long press cycles the multiplier too. */
+  private ffButton(cls: string, done = false): HTMLElement {
+    const mult = speedKey() === "normal" ? `${prefs().mult || 1}×` : SPEEDS[speedKey()]?.label ?? "";
+    let timer = 0;
+    let long = false;
+    const el = h(
+      "button",
+      {
+        type: "button",
+        class: `${cls} ff${this.auto ? " on" : ""}`,
+        "aria-label": this.auto ? "멈춤" : "빨리 감기",
+        disabled: done && !this.auto,
+        onclick: () => {
+          if (long) return void (long = false);
+          void this.toggleAuto();
+        },
+      },
+      this.auto ? "⏸" : "⏩",
+      h("small", {}, mult),
+    );
+    el.addEventListener("pointerdown", () => {
+      long = false;
+      timer = window.setTimeout(() => ((long = true), this.cycleMult()), 550);
+    });
+    for (const t of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(t, () => window.clearTimeout(timer));
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    return el;
+  }
+
+  /** 1× → 2× → 4× → 8× → 16× → 1×; takes effect from the next step (also mid-play). */
+  private cycleMult(): void {
+    const p = prefs();
+    const i = MULTS.indexOf(p.mult || 1);
+    const next = MULTS[(i + 1) % MULTS.length] ?? 1;
+    savePrefs({ mult: next, ...(speedKey() === "normal" ? {} : { speed: "normal" }) });
+    toast(`배속 ${next}×`, "info");
+    this.refresh();
+  }
+
+  // ── 매매 완료 → 자동 끝내기 ─────────────────────────────────────────────
+  private cycleFrom = 0; // fills before this index belong to a trade already "done" (계속 매매)
+  private doneCard: HTMLElement | null = null;
+  private doneTimer = 0;
+
+  /** Entries in the plan's direction reached 100% and the position is back to 0. */
+  private checkDone(): void {
+    const s = this.view.session;
+    const live = s.live;
+    if (s.phase !== "trading" || !live || !s.plan || s.plan.side === "watch") return;
+    if (!prefs().autoFinish || this.doneCard || Math.abs(live.position_units) > 1e-6) return;
+    const sign = s.plan.side === "long" ? 1 : -1;
+    const entered = live.fills
+      .slice(this.cycleFrom)
+      .reduce((sum, f) => sum + (f.units * sign > 0 ? Math.abs(f.units) : 0), 0);
+    if (entered < 0.999) return;
+    this.auto = false;
+    const r = live.realized_r ?? 0;
+    let left = 3;
+    const count = h("span", { class: "muted" }, `${left}초 뒤 채점하고 남은 봉을 공개합니다`);
+    const close = () => {
+      window.clearInterval(this.doneTimer);
+      this.doneCard?.remove();
+      this.doneCard = null;
+    };
+    this.doneCard = h(
+      "div",
+      { class: "donecard", role: "status" },
+      h("b", {}, "매매 완료 · 실현 ", h("span", { class: tone(r) }, signedR(r, 1))),
+      count,
+      h(
+        "div",
+        { class: "row" },
+        h("button", { type: "button", class: "btn", onclick: () => {
+          close();
+          this.cycleFrom = this.view.session.live?.fills.length ?? 0;
+          this.pushLog("매매 완료 · 계속 매매");
+          this.refresh();
+        } }, "계속 매매"),
+        h("button", { type: "button", class: "btn pri", onclick: () => (close(), this.finishAndReveal()) }, "지금 채점"),
+      ),
+    );
+    this.stageEl.append(this.doneCard);
+    this.refresh();
+    this.doneTimer = window.setInterval(() => {
+      left -= 1;
+      if (left > 0) count.textContent = `${left}초 뒤 채점하고 남은 봉을 공개합니다`;
+      else {
+        close();
+        this.finishAndReveal();
+      }
+    }, 1000);
+  }
+
+  /** Finish (server plays the rest and scores), then let the hidden bars flow in. */
+  private finishAndReveal(): void {
+    this.stopAuto();
+    const from = (this.cv.bars().at(-1)?.time as number | undefined) ?? null;
+    this.pushLog("매매 완료 · 자동 채점");
+    void this.run(async () => {
+      this.view = await api<ServerView>("POST", `/sessions/${this.id}/finish`);
+      await this.loadChart(from);
+      this.refresh();
+    });
   }
 
   private logFill(fill: Fill): void {
@@ -704,13 +880,22 @@ export class SessionScreen {
     return out;
   }
 
-  private async step(n: number | null, until: string[]): Promise<StepResult> {
+  private async step(n: number | null, until: string[], flowMs = 0): Promise<StepResult> {
     const result = await api<StepResult>("POST", `/sessions/${this.id}/step`, {
       ...(n == null ? {} : { n }),
       until,
       res: this.res,
     });
-    this.merge(result.chart);
+    const chart = result.chart;
+    if (flowMs > 0 && chart && chart.res === this.res && chart.bars.length > 1) {
+      // Several bars in one response (배속): show them one by one, evenly.
+      const data = this.candles(chart.bars);
+      for (const d of data) {
+        this.dates.add(wallDate(d.time as number));
+        this.cv.mergeBars([d]);
+        await sleep(flowMs / data.length);
+      }
+    } else this.merge(chart);
     this.apply({ session: result.session, server: result.server });
     return result;
   }
@@ -740,8 +925,12 @@ export class SessionScreen {
     this.auto = true;
     this.refresh();
     while (this.auto) {
-      const speed = SPEEDS[prefs().speed] ?? SPEEDS.normal!;
-      const result = await this.run(() => this.step(speed.n, this.until()));
+      // Read every round: the multiplier can change while playing.
+      const key = speedKey();
+      const speed = SPEEDS[key] ?? SPEEDS.normal!;
+      const mult = key === "normal" ? prefs().mult || 1 : 1;
+      const n = speed.n == null ? null : speed.n * mult;
+      const result = await this.run(() => this.step(n, this.until(), mult > 1 ? speed.delay : 0));
       if (!this.auto) break;
       if (!result || result.stopped_by !== "n" || result.server.at_end) {
         this.auto = false;
@@ -754,7 +943,7 @@ export class SessionScreen {
         this.refresh();
         break;
       }
-      await sleep(speed.delay);
+      if (mult === 1) await sleep(speed.delay);
     }
   }
 
@@ -1233,11 +1422,8 @@ export class SessionScreen {
           h("span", { class: tone(live?.realized_r) }, signedR(live?.realized_r ?? 0, 1)),
         ),
         h("button", { type: "button", class: "btn pri", disabled: done, onclick: () => this.stepOne() }, "한 봉 ▶"),
-        h(
-          "button",
-          { type: "button", class: `btn${this.auto ? " on" : ""}`, "aria-label": this.auto ? "멈춤" : "빨리 감기", disabled: done && !this.auto, onclick: () => void this.toggleAuto() },
-          this.auto ? "⏸" : "⏩",
-        ),
+        this.ffButton("btn", done),
+        h("button", { type: "button", class: "btn mult", "aria-label": "배속 바꾸기", disabled: done, onclick: () => this.cycleMult() }, "배속"),
         h("button", { type: "button", class: "btn buy", disabled: done, onclick: () => this.intent({ kind: "buy", fraction: size }) }, `매수 ${pct(size)}`),
         h("button", { type: "button", class: "btn sell", disabled: done, onclick: () => this.intent({ kind: "sell", fraction: size }) }, `매도 ${pct(size)}`),
       );
@@ -1294,10 +1480,10 @@ export class SessionScreen {
       h(
         "details",
         { class: "gear" },
-        h("summary", {}, `⚙ 빨리 감기 · ${SPEEDS[p.speed]?.label ?? ""} · 멈춤: ${stops.join("·")}${p.dragPlay ? " · 끄는 중 계속" : ""}`),
+        h("summary", {}, `⚙ 빨리 감기 · ${speedKey() === "normal" ? `${p.mult || 1}×` : SPEEDS[speedKey()]?.label ?? ""} · 멈춤: ${stops.join("·")}${p.dragPlay ? " · 끄는 중 계속" : ""}${p.autoFinish ? "" : " · 자동 끝내기 끔"}`),
         seg(
-          Object.entries(SPEEDS).map(([k, v]) => [k, v.label] as const),
-          p.speed,
+          Object.entries(SPEEDS).map(([k, v]) => [k, k === "normal" ? `배속 ${p.mult || 1}× (⏩ 옆 버튼)` : v.label] as const),
+          speedKey(),
           (v) => (savePrefs({ speed: v }), this.refresh()),
           { small: true },
         ),
@@ -1307,6 +1493,7 @@ export class SessionScreen {
           h("span", { class: "chipnote" }, "체결되면 멈춤"),
           toggle("선 가까이 오면 멈춤", p.near, (v) => (savePrefs({ near: v }), this.refresh())),
           toggle("끄는 동안 진행 계속", p.dragPlay, (v) => (savePrefs({ dragPlay: v }), this.refresh())),
+          toggle("매매 완료 시 자동 끝내기", p.autoFinish, (v) => (savePrefs({ autoFinish: v }), this.refresh())),
           crypto || daily
             ? null
             : toggle("새 장이면 멈춤", p.newDay, (v) => (savePrefs({ newDay: v }), this.refresh())),
@@ -1341,6 +1528,23 @@ export class SessionScreen {
       ),
       this.section("기록", h("ol", { class: "log" }, ...this.log.map((t) => h("li", {}, t)))),
       h("div", { class: "end" }, h("button", { type: "button", class: `btn wide ${done ? "pri" : ""}`, onclick: () => this.finish() }, "판 끝내기 · 채점")),
+    );
+  }
+
+  private afterExitLine(): HTMLElement | null {
+    const a = this.afterExit();
+    if (!a) return null;
+    const fmt = (v: number) => this.space.fmt(v);
+    const r = (v: number | null) => (v == null ? "" : ` ${v.toFixed(1)}R`);
+    return h(
+      "p",
+      { class: "small afterexit" },
+      "청산 뒤 더 갔으면: ",
+      h("b", { class: "up" }, `최고 ${fmt(a.hi.price)}`),
+      ` (놓친 몫${r(a.missedR)}) · `,
+      h("b", { class: "down" }, `최저 ${fmt(a.lo.price)}`),
+      ` (피한 손실${r(a.avoidedR)})`,
+      h("span", { class: "muted" }, ` · 마지막 청산 뒤 ${this.res === "D" ? "일" : this.res + "분"}봉 기준`),
     );
   }
 
@@ -1400,6 +1604,7 @@ export class SessionScreen {
             )
           : null,
         ex && !ex.traded ? h("p", { class: "muted small" }, "체결이 없었습니다.") : null,
+        this.afterExitLine(),
       ),
       big
         ? this.section(

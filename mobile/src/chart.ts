@@ -36,6 +36,7 @@ export interface Marker {
   price: number;
   buy: boolean;
   text: string;
+  extreme?: boolean; // 청산 뒤 최고·최저 (circle, accent)
 }
 
 interface DragState {
@@ -240,8 +241,8 @@ export class ChartView {
         time: m.time as UTCTimestamp,
         position: m.buy ? "atPriceBottom" : "atPriceTop",
         price: m.price,
-        shape: m.buy ? "arrowUp" : "arrowDown",
-        color: m.buy ? css("--up") : css("--down"),
+        shape: m.extreme ? "circle" : m.buy ? "arrowUp" : "arrowDown",
+        color: m.extreme ? css("--accent") : m.buy ? css("--up") : css("--down"),
         text: m.text,
         size: 1,
       }));

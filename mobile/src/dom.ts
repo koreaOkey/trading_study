@@ -114,6 +114,8 @@ interface Prefs {
   maskPrice: string;
   size: number; // sheet-row 매수·매도 fraction
   dragPlay: boolean; // auto / fast-forward keeps running while an order line is dragged
+  mult: number; // ⏩ speed multiplier (1 = 보통)
+  autoFinish: boolean; // trade done (entries ≥ 100%, back to flat) → score and reveal
 }
 
 const PREFS_KEY = "trfj.prefs";
@@ -133,6 +135,8 @@ const DEFAULT_PREFS: Prefs = {
   maskPrice: "crypto",
   size: 0.25,
   dragPlay: false,
+  mult: 1,
+  autoFinish: true,
 };
 
 export function prefs(): Prefs {
