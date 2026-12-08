@@ -161,10 +161,20 @@ export class SessionScreen {
     this.fsbar = h("div", { class: "fsbar" });
     this.sheetRow = h("div", { class: "sheet-row" });
     this.sheetBody = h("div", { class: "sheet-body" });
-    const grab = h("button", { type: "button", class: "grab", "aria-label": "패널 펼치기·접기", onclick: () => this.setSheet(!this.sheetOpen) });
+    const grab = h("button", {
+      type: "button",
+      class: "grab",
+      "aria-label": "패널 펼치기·접기",
+      onclick: () => {
+        if (this.sheetDragged) return; // the pointerup of a drag
+        this.setSheet(this.sheetState === 0 ? 1 : 0);
+      },
+    });
+    this.grabEl = grab;
     this.panel = h("aside", { class: "panel" }, grab, this.sheetRow, this.sheetBody);
-    this.swipe(grab);
-    this.swipe(this.sheetRow);
+    this.sheetDrag(grab);
+    this.sheetDrag(this.sheetRow);
+    window.addEventListener("resize", this.onResize);
     const stage = h("div", { class: "stage" }, box, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar);
     this.sess = h("div", { class: "sess" }, this.header, stage, h("div", { class: "sheet-space" }), this.panel);
     put(this.root, this.sess);
@@ -216,6 +226,7 @@ export class SessionScreen {
     this.destroyed = true;
     this.cv?.destroy();
     document.removeEventListener("pointerdown", this.closeMenu);
+    window.removeEventListener("resize", this.onResize);
   }
 
   private readonly closeMenu = (e: PointerEvent): void => {
@@ -237,26 +248,102 @@ export class SessionScreen {
   private fs = false;
   private draw!: DrawLayer;
 
-  private setSheet(open: boolean): void {
-    this.sheetOpen = open;
-    this.panel.classList.toggle("open", open);
+  // Sheet: one fixed-height panel that slides (translateY) over the chart, so the
+  // chart never re-lays out. Snap points: 0 = the one-row strip, 1 = ~1/3 of the
+  // screen, 2 = nearly full. A finger drag moves it; release snaps to the nearest.
+  private sheetState: 0 | 1 | 2 = 0;
+  private sheetDragged = false;
+  private grabEl!: HTMLElement;
+  private bodyTimer = 0;
+  private readonly onResize = (): void => this.placeSheet(this.sheetSizes()[this.sheetState] ?? 0, false);
+
+  private wide(): boolean {
+    return window.matchMedia("(min-width: 760px) and (min-height: 560px)").matches;
   }
 
-  /** Swipe the sheet row up to open, down to close (a tap on the grab toggles). */
-  private swipe(el: HTMLElement): void {
-    let start: { y: number; id: number } | null = null;
+  private rowHeight(): number {
+    const pad = parseFloat(getComputedStyle(this.panel).paddingBottom) || 0;
+    return this.grabEl.offsetHeight + this.sheetRow.offsetHeight + pad + 1;
+  }
+
+  private sheetSizes(): [number, number, number] {
+    const H = this.sess.clientHeight || window.innerHeight;
+    const row = this.rowHeight();
+    return [row, Math.max(row + 120, Math.round(H * 0.36)), Math.round(H * 0.88)];
+  }
+
+  private placeSheet(visible: number, animate: boolean): void {
+    const panel = this.panel;
+    window.clearTimeout(this.bodyTimer);
+    if (this.wide()) {
+      panel.style.transform = "";
+      panel.style.height = "";
+      this.sheetBody.style.height = "";
+      return;
+    }
+    const [row, , full] = this.sheetSizes();
+    const now = full - (new DOMMatrixReadOnly(getComputedStyle(panel).transform).m42 || 0);
+    panel.classList.toggle("anim", animate);
+    panel.style.height = `${full}px`;
+    panel.style.transform = `translateY(${full - visible}px)`;
+    const body = `${Math.max(0, visible - row)}px`;
+    // Growing: give the body its height at once; shrinking: after the slide.
+    if (!animate || visible >= now) this.sheetBody.style.height = body;
+    else this.bodyTimer = window.setTimeout(() => (this.sheetBody.style.height = body), 240);
+  }
+
+  private setSheet(state: 0 | 1 | 2 | boolean): void {
+    const next: 0 | 1 | 2 = state === true ? 1 : state === false ? 0 : state;
+    this.sheetState = next;
+    this.sheetOpen = next > 0;
+    this.panel.classList.toggle("open", next > 0);
+    this.placeSheet(this.sheetSizes()[next], true);
+  }
+
+  /** The sheet follows the finger; on release it snaps (a flick goes one step). */
+  private sheetDrag(el: HTMLElement): void {
+    let d: { id: number; y: number; base: number; last: number; t: number; v: number } | null = null;
     el.addEventListener("pointerdown", (e) => {
-      if ((e.target as HTMLElement).closest(".btn")) return;
-      start = { y: e.clientY, id: e.pointerId };
+      if (this.wide() || (e.target as HTMLElement).closest(".btn")) return;
+      const [, , full] = this.sheetSizes();
+      const base = full - (this.sheetSizes()[this.sheetState] ?? 0);
+      d = { id: e.pointerId, y: e.clientY, base, last: e.clientY, t: performance.now(), v: 0 };
+      this.sheetDragged = false;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // best effort
+      }
     });
-    el.addEventListener("pointerup", (e) => {
-      if (!start || start.id !== e.pointerId) return;
-      const dy = e.clientY - start.y;
-      start = null;
-      if (dy < -24) this.setSheet(true);
-      else if (dy > 24) this.setSheet(false);
+    el.addEventListener("pointermove", (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const dy = e.clientY - d.y;
+      if (!this.sheetDragged && Math.abs(dy) < 6) return;
+      this.sheetDragged = true;
+      const [row, , full] = this.sheetSizes();
+      const now = performance.now();
+      d.v = (e.clientY - d.last) / Math.max(1, now - d.t);
+      d.last = e.clientY;
+      d.t = now;
+      const y = Math.max(0, Math.min(full - row, d.base + dy));
+      this.panel.classList.remove("anim");
+      this.panel.style.transform = `translateY(${y}px)`;
+      this.sheetBody.style.height = `${Math.max(0, full - y - row)}px`;
     });
-    el.addEventListener("pointercancel", () => (start = null));
+    const end = (e: PointerEvent) => {
+      if (!d || e.pointerId !== d.id) return;
+      const drag = d;
+      d = null;
+      if (!this.sheetDragged) return;
+      const sizes = this.sheetSizes();
+      const visible = sizes[2] - (drag.base + (e.clientY - drag.y));
+      let next = sizes.reduce((best, h, i) => (Math.abs(h - visible) < Math.abs((sizes[best] ?? 0) - visible) ? i : best), 0) as 0 | 1 | 2;
+      if (Math.abs(drag.v) > 0.6) next = Math.max(0, Math.min(2, this.sheetState + (drag.v < 0 ? 1 : -1))) as 0 | 1 | 2;
+      this.setSheet(next);
+      window.setTimeout(() => (this.sheetDragged = false), 50);
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
   }
 
   private toggleFull(): void {
@@ -308,9 +395,19 @@ export class SessionScreen {
       item("피보나치 되돌림 (점 2개)", () => this.draw.start("fib")),
       item("평행 채널 (기준선 2점 + 폭)", () => this.draw.start("channel")),
       h(
-        "button",
-        { type: "button", class: "item", onclick: () => ((this.draw.magnet = !this.draw.magnet), this.renderPop()) },
-        `봉 고가·저가 자석: ${this.draw.magnet ? "켬" : "끔"}`,
+        "div",
+        { class: "row" },
+        h("span", { class: "k" }, "봉 고가·저가에 붙기"),
+        h(
+          "button",
+          {
+            type: "button",
+            class: `mag${this.draw.magnet ? " on" : ""}`,
+            "aria-pressed": String(this.draw.magnet),
+            onclick: () => ((this.draw.magnet = !this.draw.magnet), this.renderPop()),
+          },
+          `자석 ${this.draw.magnet ? "켬" : "끔"}`,
+        ),
       ),
       n ? item(`전체 지우기 (${n}개)`, () => this.draw.clear(), "danger") : null,
     );
@@ -832,13 +929,13 @@ export class SessionScreen {
   private refresh(): void {
     this.drawState();
     this.renderPlanBar();
+    this.renderRow();
     const phase = this.view.session.phase;
     if (phase !== this.sheetPhase) {
-      // plan and score need the sheet; trading starts with the chart
+      // trading starts with the chart; plan/score start at 1/3 so the chart stays visible
       this.sheetPhase = phase;
-      this.setSheet(phase !== "trading");
+      this.setSheet(phase === "trading" ? 0 : 1);
     }
-    this.renderRow();
     this.renderFsbar();
     this.renderHeader();
     const s = this.view.session;

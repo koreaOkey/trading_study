@@ -685,7 +685,7 @@ export class DrawLayer implements ISeriesPrimitive<Time> {
         this.button(`자석 ${this.magnet ? "켬" : "끔"}`, () => {
           this.magnet = !this.magnet;
           this.renderBar();
-        }, this.magnet ? "on" : ""),
+        }, `mag${this.magnet ? " on" : ""}`),
         this.button("취소", () => this.cancel()),
       );
     } else if (sel) {
