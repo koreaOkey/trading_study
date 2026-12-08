@@ -493,6 +493,9 @@ IntentKind = Literal[
     # new limit line. Both count as plan deviations (docs/mobile-replay.md).
     "move_order",
     "place_limit",
+    # Server replay: 조건부(트리거) — buy above / sell below the price; fills
+    # when a bar reaches it (at the trigger, or the open if it gapped through).
+    "place_trigger",
 ]
 
 
@@ -577,6 +580,7 @@ class IntegrityEvent(BaseModel):
 FillSource = Literal[
     "plan_entry",
     "limit",  # server replay: user's own limit line (place_limit)
+    "trigger",  # server replay: 조건부 주문 (place_trigger)
     "target",
     "stop",
     "manual",
@@ -604,6 +608,7 @@ class PendingOrder(BaseModel):
     price: float
     units: float  # signed
     weight: float
+    trigger: bool = False  # 조건부: fills when the price reaches it from below (buy)
 
 
 class StopMove(BaseModel):

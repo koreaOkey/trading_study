@@ -12,6 +12,7 @@ export type ViewKind =
   | "plan_lock"
   | "res"
   | "place_limit"
+  | "place_trigger"
   | "move_order"
   | "cancel"
   | "buy"
@@ -31,6 +32,7 @@ export const VIEW_LABEL: Record<string, string> = {
   plan_lock: "계획 잠금",
   res: "봉 단위",
   place_limit: "지정가 걸기",
+  place_trigger: "조건부 걸기",
   move_order: "주문 옮김",
   cancel: "주문 취소",
   buy: "매수",
@@ -146,6 +148,8 @@ export class ViewRecorder {
       return true;
     } catch (error) {
       if (error instanceof ApiError && (error.status === 404 || error.status === 405)) this.serverOk = false;
+      // The server will never take this one (bad record, too many): drop it, don't block the queue.
+      if (error instanceof ApiError && (error.status === 422 || error.status === 409 || error.status === 413)) return true;
       return false;
     }
   }

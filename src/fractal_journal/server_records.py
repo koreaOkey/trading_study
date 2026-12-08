@@ -95,6 +95,7 @@ class RecordDetail(BaseModel):
 
 ViewKind = Literal[
     "undo",
+    "place_trigger",
     "plan_lock",
     "res",
     "place_limit",

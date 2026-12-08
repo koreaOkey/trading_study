@@ -488,3 +488,49 @@ def test_undo_while_the_cursor_has_not_moved(replay: ServerReplay) -> None:
     replay.step(sid, StepRequest(n=1))
     with pytest.raises(PracticeError):  # a bar went by: too late
         replay.undo(sid, seq)
+
+
+def test_trigger_orders_fill_when_the_price_reaches_them(replay: ServerReplay) -> None:
+    sid = _lock(replay, entries=(PlanLevel(price=80.0, weight=100),), stop=70.0)
+    replay.step(sid, StepRequest(n=24))  # 02:00, the low (95)
+    session = replay.add_intent(
+        sid,
+        ServerIntentCreate(kind="place_trigger", side="buy", fraction=0.5, price=96.0),
+    )
+    live = replay.practice.view(session).live
+    assert live is not None
+    trig = next(o for o in live.pending if o.trigger)
+    assert trig.order_id.startswith("C")
+    assert trig.kind == "entry"
+    assert live.position_units == 0
+    result = replay.step(sid, StepRequest(until=("fill",), res="1"))
+    fill = result.new_fills[0]
+    assert fill.source == "trigger"
+    assert fill.price == pytest.approx(96.0)
+    assert fill.units == pytest.approx(0.5)
+
+
+def test_trigger_already_reached_fills_now(replay: ServerReplay) -> None:
+    sid = _lock(replay, entries=(PlanLevel(price=80.0, weight=100),), stop=70.0)
+    replay.step(sid, StepRequest(n=24))
+    session = replay.add_intent(
+        sid,
+        ServerIntentCreate(kind="place_trigger", side="buy", fraction=0.25, price=99.0),
+    )
+    trig = next(o for o in replay.practice.view(session).live.pending if o.trigger)  # type: ignore[union-attr]
+    # drag the buy trigger below the price: reached → buys now
+    session = replay.add_intent(
+        sid, ServerIntentCreate(kind="move_order", order_id=trig.order_id, price=94.0)
+    )
+    live = replay.practice.view(session).live
+    assert live is not None
+    assert live.position_units == pytest.approx(0.25)
+    assert live.fills[-1].source == "manual"
+    session = replay.add_intent(
+        sid,
+        ServerIntentCreate(kind="place_trigger", side="buy", fraction=0.25, price=90.0),
+    )
+    live = replay.practice.view(session).live
+    assert live is not None
+    assert live.position_units == pytest.approx(0.5)
+    assert not any(o.trigger for o in live.pending)

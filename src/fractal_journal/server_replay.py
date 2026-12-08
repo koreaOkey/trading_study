@@ -140,7 +140,15 @@ class ServerPlanCreate(BaseModel):
 class ServerIntentCreate(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
-    kind: Literal["buy", "sell", "cancel", "move_stop", "move_order", "place_limit"]
+    kind: Literal[
+        "buy",
+        "sell",
+        "cancel",
+        "move_stop",
+        "move_order",
+        "place_limit",
+        "place_trigger",
+    ]
     fraction: float | None = Field(default=None, gt=0, le=2.0)
     order_id: str | None = Field(default=None, max_length=16)
     stop: float | None = Field(default=None, gt=0)
@@ -950,7 +958,10 @@ class ServerReplay:
             if order is None:
                 raise PracticeError(PracticeErrorCode.ORDER_NOT_PENDING)
             buy = order.units > 0
-            crosses = payload.price >= bar.close if buy else payload.price <= bar.close
+            # a limit crosses when dragged through the price; a 조건부 (buy
+            # above / sell below) when dragged back to the other side
+            through = buy != order.trigger
+            crosses = payload.price >= bar.close if through else payload.price <= bar.close
             if crosses:
                 return [
                     ("cancel", {"price": None}),
@@ -976,6 +987,19 @@ class ServerReplay:
             if crosses:
                 return [("buy" if buy else "sell", {"price": None, "side": None})]
             return [("place_limit", {})]
+        if kind == "place_trigger":
+            if (
+                payload.price is None
+                or payload.fraction is None
+                or payload.side is None
+            ):
+                raise PracticeError(PracticeErrorCode.FRACTION_REQUIRED)
+            buy = payload.side == "buy"
+            # already reached: a buy trigger at or below the price fills now
+            crosses = payload.price <= bar.close if buy else payload.price >= bar.close
+            if crosses:
+                return [("buy" if buy else "sell", {"price": None, "side": None})]
+            return [("place_trigger", {})]
         return [(kind, {})]
 
     # ── stepping ────────────────────────────────────────────────────────────

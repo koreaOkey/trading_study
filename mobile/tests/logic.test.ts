@@ -136,7 +136,10 @@ describe("plan vs trading line wording (12/8 phone feedback)", () => {
   test("plan lines are labelled 계획 진입 N · % · price", () => {
     expect(lineLabel(planBuy, space, 0)).toBe("계획 진입 1 · 60% · 99.00");
     expect(lineLabel({ ...planBuy, id: "ps", kind: "stop" }, space, 0)).toBe("계획 손절 · 99.00");
-    expect(lineLabel(liveBuy, space, 0)).toBe("매수 50% · 99.00");
+    expect(lineLabel(liveBuy, space, 0)).toBe("계획 · 매수 50% · 99.00");
+    expect(lineLabel({ ...liveBuy, id: "L4" }, space, 0)).toBe("지정가 · 매수 50% · 99.00");
+    expect(lineLabel({ ...liveBuy, id: "C5", trigger: true }, space, 0)).toBe("조건부 · 매수 50% · 99.00");
+    expect(lineLabel({ ...liveBuy, id: "L6", kind: "sell", exit: true }, space, 1)).toBe("청산 · 매도 50% · 99.00");
     const draft = { side: "long", entries: [99, 98], targets: [104], stop: 97 } as unknown as Draft;
     expect(draftLines(draft).map((l) => l.n)).toEqual([1, 2, 1, undefined]);
   });
@@ -159,5 +162,18 @@ describe("plan vs trading line wording (12/8 phone feedback)", () => {
     const outside = describeDrag(liveBuy, 98.0, { ...ctx, bar });
     expect(outside.text).not.toContain("끝난 봉");
     expect(describeDrag(liveBuy, 100.2, { ...ctx, bar }).outcome).toBe("fill");
+  });
+});
+
+describe("조건부 lines (OKX §10 ②)", () => {
+  const trig: Line = { id: "C3", kind: "buy", price: 101, fraction: 0.5, exit: false, removable: true, trigger: true };
+  test("a buy trigger above the price waits; dropped at or below it buys now", () => {
+    expect(dropOutcome(trig, 101, 100, 0)).toBe("move");
+    expect(dropOutcome(trig, 99, 100, 0)).toBe("fill");
+    expect(dropOutcome({ ...trig, kind: "sell", price: 99 }, 99, 100, 1)).toBe("move");
+    expect(dropOutcome({ ...trig, kind: "sell", price: 99 }, 101, 100, 1)).toBe("fill");
+  });
+  test("the position line only moves (TP/SL is decided on drop)", () => {
+    expect(dropOutcome({ ...trig, id: "pos", kind: "pos", trigger: false }, 120, 100, 1)).toBe("move");
   });
 });

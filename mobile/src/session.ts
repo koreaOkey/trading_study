@@ -9,6 +9,7 @@ import { h, prefs, put, savePrefs, seg, signedR, toast, toastAction, toggle, ton
 import { Indicators } from "./indicators";
 import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
 import { DrawLayer, type Drawing } from "./drawings";
+import { newTicket, renderLists, renderTicket, type Body, type TicketContext, type TicketState } from "./ticket";
 import { rebuildTimeline, thumbnail, VIEW_LABEL, ViewRecorder, type ViewItem, type ViewKind, type ViewSnap } from "./views";
 
 const barSeconds = (res: string): number => (res === "W" ? 7 * 86_400 : res === "D" ? 86_400 : Number(res) * 60);
@@ -187,6 +188,7 @@ export class SessionScreen {
     put(this.root, this.sess);
     this.cv = new ChartView(box, layer, bubble, future, {
       describe: (line, raw, origin) => {
+        if (line.kind === "pos") return this.describePos(raw, origin);
         if (!line.plan && !this.ordersOpen()) {
           return { outcome: "nohold", price: origin, text: "첫 봉을 넘긴 뒤 주문을 옮길 수 있습니다 · 한 봉 ▶" };
         }
@@ -632,6 +634,8 @@ export class SessionScreen {
       this.cv.setLines(draftLines(this.draft));
     } else if (s.phase === "trading" && live) {
       const lines = this.view.server.at_end ? [] : linesFromLive(live, this.space);
+      const pos = this.positionLine();
+      if (pos) lines.push(pos);
       // A move sent while play goes on: keep the line where it was dropped until the server answers.
       const pend = this.pendingMove;
       this.cv.setLines(pend ? lines.map((l) => (l.id === pend.id ? { ...l, price: pend.price } : l)) : lines);
@@ -643,7 +647,8 @@ export class SessionScreen {
       live && live.position_units !== 0 && live.average_price != null && s.phase !== "finished"
         ? this.space.disp(live.average_price)
         : null;
-    this.cv.setAverage(avg, live?.unrealized_r != null ? `평가 ${signedR(live.unrealized_r, 1)}` : "평단");
+    // Trading: the position line (draggable for TP/SL) shows the average instead.
+    this.cv.setAverage(s.phase === "trading" ? null : avg, live?.unrealized_r != null ? `평가 ${signedR(live.unrealized_r, 1)}` : "평단");
     const fills = (s.phase === "finished" ? s.score?.live?.fills : live?.fills) ?? live?.fills ?? [];
     const marks = this.markers(fills);
     const after = this.afterExit();
@@ -1266,6 +1271,110 @@ export class SessionScreen {
     });
   }
 
+  // ── 주문표 (OKX) ─────────────────────────────────────────────────────────
+  private tk: TicketState = newTicket();
+
+  private ticketContext(): TicketContext {
+    const s = this.view.session;
+    const plan = s.plan;
+    return {
+      space: this.space,
+      market: s.problem.market,
+      current: this.cv.current() ?? (s.live?.last_close != null ? this.space.disp(s.live.last_close) : 0),
+      live: s.live,
+      planSide: (plan?.side ?? "long") as "long" | "short" | "watch",
+      planStop: plan?.stop != null ? this.space.disp(plan.stop) : null,
+      planTarget: plan?.targets[0] ? this.space.disp(plan.targets[0].price) : null,
+      firstBar: this.firstBar(),
+      done: this.view.server.at_end,
+      fmtTime: (t) => this.cursorLabel(t + 60),
+      send: (bodies, label) => this.sendMany(bodies, label),
+      rerender: () => this.refresh(),
+      sourceText: SOURCE_TEXT,
+    };
+  }
+
+  /** [매수/롱][매도/숏] in the row: open the 주문표 at half height with that side. */
+  private openTicket(side: "buy" | "sell"): void {
+    this.stopAuto();
+    Object.assign(this.tk, { tab: "open", side, price: null });
+    this.refresh();
+    if (this.sheetState === 0) this.setSheet(1);
+    this.sheetBody.scrollTo({ top: 0 });
+  }
+
+  /** Several intents in order (entry + TP + SL, 모두 청산); one undo covers all. */
+  private sendMany(bodies: Body[], label: string): void {
+    this.stopAuto();
+    void this.run(async () => {
+      const seq = this.view.session.intents.length;
+      const fills = this.view.session.live?.fills.length ?? 0;
+      for (const body of bodies) {
+        const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
+        this.apply(view);
+        this.record(body.kind as ViewKind, this.intentLabel(body));
+      }
+      this.pushLog(label);
+      Object.assign(this.tk, { price: null, tpsl: false, tp: null, sl: null });
+      this.refresh();
+      const now = this.view.session.live?.fills ?? [];
+      if (now.length > fills) this.offerUndo(seq, now.slice(fills));
+      else toast(`주문 · ${label}`, "info");
+    });
+  }
+
+  /** 포지션선: the average price, dragged up/down for TP/SL (OKX). */
+  private positionLine(): Line | null {
+    const live = this.view.session.live;
+    if (!live || live.position_units === 0 || live.average_price == null || this.view.server.at_end) return null;
+    const held = live.position_units;
+    return {
+      id: "pos",
+      kind: "pos",
+      price: this.space.disp(live.average_price),
+      fraction: Math.abs(held),
+      exit: false,
+      removable: false,
+      title: `포지션 ${held > 0 ? "롱" : "숏"} ${pct(Math.abs(held))} · 평가 ${signedR(live.unrealized_r ?? 0, 1)} · ↕ TP/SL`,
+    };
+  }
+
+  private describePos(raw: number, origin: number): { outcome: "move"; price: number; text: string } {
+    const live = this.view.session.live;
+    const price = this.space.round(raw);
+    const held = live?.position_units ?? 0;
+    const r = live?.r_unit;
+    const gain = (held > 0 ? price > origin : price < origin);
+    const rText = r ? ` · ${signedR(((this.space.real(price) - this.space.real(origin)) * held) / r, 1)}` : "";
+    return {
+      outcome: "move",
+      price,
+      text: gain ? `놓으면 익절(TP) 지정가 ${held > 0 ? "매도" : "매수"} ${pct(Math.abs(held))} · ${this.space.fmt(price)}${rText}` : `놓으면 손절(SL) ${this.space.fmt(price)}${rText}`,
+    };
+  }
+
+  private dropPos(price: number, origin: number): void {
+    const live = this.view.session.live;
+    if (!live || live.position_units === 0) return;
+    const held = live.position_units;
+    const gain = held > 0 ? price > origin : price < origin;
+    if (gain) {
+      const target = live.pending.find((o) => o.kind === "target");
+      this.sendMany(
+        [target ? { kind: "move_order", order_id: target.order_id, price: this.space.real(price) } : { kind: "place_limit", side: held > 0 ? "sell" : "buy", fraction: Math.abs(held), price: this.space.real(price) }],
+        `TP ${this.space.fmt(price)}`,
+      );
+    } else {
+      const cur = this.cv.current() ?? origin;
+      const bad = held > 0 ? price >= cur : price <= cur;
+      if (bad) {
+        toast("손절은 현재가 너머에 둘 수 없습니다", "info");
+        return;
+      }
+      this.sendMany([{ kind: "move_stop", stop: this.space.real(price) }], `SL ${this.space.fmt(price)}`);
+    }
+  }
+
   /** A bar was revealed since the lock (market orders and fills start there). */
   private firstBar(): boolean {
     const srv = this.view.server;
@@ -1447,6 +1556,11 @@ export class SessionScreen {
       return;
     }
     const restore = () => this.cv.restore(line.id, origin);
+    if (line.kind === "pos") {
+      restore();
+      this.dropPos(price, origin);
+      return;
+    }
     if (this.auto && prefs().dragPlay) {
       this.dropWhilePlaying(line, price, restore);
       return;
@@ -1542,17 +1656,22 @@ export class SessionScreen {
       if (!d.noStop) add("손절 여기로", () => this.setDraft({ ...d, stop: price }), "stop");
     } else if (s.phase === "trading" && !this.view.server.at_end) {
       this.stopAuto();
-      for (const side of ["buy", "sell"] as const) {
-        const now = side === "buy" ? price >= cur : price <= cur;
-        for (const f of [0.25, 0.5, 1]) {
-          add(
-            `${side === "buy" ? "매수" : "매도"} ${pct(f)}${now ? " 지금" : ""}`,
-            () =>
-              this.intent({ kind: "place_limit", side, fraction: f, price: this.space.real(price) }),
-            side,
-          );
-        }
+      // Above the price: 지정가 매도 / 조건부 매수(돌파). Below: 지정가 매수 / 조건부 매도(이탈).
+      const above = price > cur;
+      const limitSide = above ? "sell" : "buy";
+      const trigSide = above ? "buy" : "sell";
+      const name = (side: "buy" | "sell") => (side === "buy" ? "매수" : "매도");
+      for (const f of [0.25, 0.5, 1]) {
+        add(`지정가 ${name(limitSide)} ${pct(f)}`, () => this.sendMany([{ kind: "place_limit", side: limitSide, fraction: f, price: this.space.real(price) }], `지정가 ${name(limitSide)} ${pct(f)} · ${this.space.fmt(price)}`), limitSide);
       }
+      for (const f of [0.25, 0.5, 1]) {
+        add(`조건부 ${name(trigSide)} ${pct(f)}`, () => this.sendMany([{ kind: "place_trigger", side: trigSide, fraction: f, price: this.space.real(price) }], `조건부 ${name(trigSide)} ${pct(f)} · ${this.space.fmt(price)}`), `${trigSide} trig`);
+      }
+      add("주문표에서 열기", () => {
+        Object.assign(this.tk, { tab: "open", type: "limit", side: limitSide, price });
+        this.refresh();
+        if (this.sheetState === 0) this.setSheet(1);
+      }, "wide");
     }
     if (!items.length) return;
     const stage = this.menu.parentElement?.getBoundingClientRect();
@@ -1864,8 +1983,8 @@ export class SessionScreen {
           h("span", { class: tone(live?.realized_r) }, signedR(live?.realized_r ?? 0, 1)),
         ),
         ...this.playButtons("btn", done),
-        h("button", { type: "button", class: "btn buy", disabled: done || !this.firstBar(), title: this.firstBar() ? "" : "첫 봉부터", onclick: () => this.intent({ kind: "buy", fraction: size }) }, `매수 ${pct(size)}`),
-        h("button", { type: "button", class: "btn sell", disabled: done || !this.firstBar(), title: this.firstBar() ? "" : "첫 봉부터", onclick: () => this.intent({ kind: "sell", fraction: size }) }, `매도 ${pct(size)}`),
+        h("button", { type: "button", class: "btn buy", disabled: done, onclick: () => this.openTicket("buy") }, "매수/롱"),
+        h("button", { type: "button", class: "btn sell", disabled: done, onclick: () => this.openTicket("sell") }, "매도/숏"),
       );
       return;
     }
@@ -1894,29 +2013,15 @@ export class SessionScreen {
       !crypto && !daily && p.newDay ? "새 장" : null,
       crypto && !daily && p.cryptoStop ? CRYPTO_STOPS.find(([k]) => k === p.cryptoStop)?.[1] : null,
     ].filter(Boolean);
+    const tctx = this.ticketContext();
     put(this.sheetBody, 
-      h(
-        "div",
-        { class: "stats" },
-        stat("보유", pct(Math.abs(live?.position_units ?? 0))),
-        stat("평단", live?.average_price != null && live.position_units !== 0 ? this.space.fmt(this.space.disp(live.average_price)) : "—"),
-        stat("평가", signedR(live?.unrealized_r ?? 0, 1), tone(live?.unrealized_r)),
-        stat("실현", signedR(live?.realized_r ?? 0, 1), tone(live?.realized_r)),
-      ),
       done ? h("p", { class: "warn small" }, "평가 기간이 끝났습니다. 판 끝내기로 채점하세요.") : null,
-      this.section(
-        `매수·매도 비중 · ${RES_LABEL[s.plan?.decision_resolution ?? ""] ?? ""}봉 단위`,
-        seg(
-          [
-            ["0.25", "25%"],
-            ["0.5", "50%"],
-            ["1", "100%"],
-          ],
-          String(p.size),
-          (v) => (savePrefs({ size: Number(v) }), this.refresh()),
-        ),
-        h("p", { class: "muted small" }, "아래 줄의 매수·매도가 이 비중으로 지금 봉 종가에 체결됩니다."),
-      ),
+      renderTicket(tctx, this.tk),
+      renderLists(tctx, this.tk, (patch) => {
+        Object.assign(this.tk, patch);
+        this.refresh();
+        this.sheetBody.scrollTo({ top: 0 });
+      }),
       h(
         "details",
         { class: "gear" },
@@ -1934,6 +2039,7 @@ export class SessionScreen {
           toggle("선 가까이 오면 멈춤", p.near, (v) => (savePrefs({ near: v }), this.refresh())),
           toggle("끄는 동안 진행 계속", p.dragPlay, (v) => (savePrefs({ dragPlay: v }), this.refresh())),
           toggle("매매 완료 시 자동 끝내기", p.autoFinish, (v) => (savePrefs({ autoFinish: v }), this.refresh())),
+          toggle("가상 계좌 환산 보기", p.acct, (v) => (savePrefs({ acct: v }), this.refresh())),
           crypto || daily
             ? null
             : toggle("새 장이면 멈춤", p.newDay, (v) => (savePrefs({ newDay: v }), this.refresh())),
@@ -1946,25 +2052,6 @@ export class SessionScreen {
               seg(CRYPTO_STOPS, p.cryptoStop, (v) => (savePrefs({ cryptoStop: v }), this.refresh()), { small: true }),
             )
           : null,
-      ),
-      this.section(
-        "주문",
-        h("p", { class: "muted small" }, "차트를 길게 누르면 그 가격에 지정가, 선을 끌어 옮기거나 현재가 너머로 놓으면 바로 체결."),
-        pending.length || live?.stop != null
-          ? h(
-              "ul",
-              { class: "orders" },
-              ...pending.map((o) =>
-                h(
-                  "li",
-                  { class: o.units > 0 ? "buy" : "sell" },
-                  `${o.units > 0 ? "매수" : "매도"} ${pct(Math.abs(o.units))} · ${this.space.fmt(this.space.disp(o.price))} ${o.kind === "target" ? "(청산)" : ""}`,
-                  h("button", { type: "button", class: "x", "aria-label": "주문 취소", disabled: done, onclick: () => this.intent({ kind: "cancel", order_id: o.order_id }) }, "×"),
-                ),
-              ),
-              live?.stop != null ? h("li", { class: "stop" }, `손절 · ${this.space.fmt(this.space.disp(live.stop))}`) : null,
-            )
-          : h("p", { class: "muted small" }, "걸린 주문 없음"),
       ),
       this.section("기록", h("ol", { class: "log" }, ...this.log.map((t) => h("li", {}, t)))),
       h("div", { class: "end" }, h("button", { type: "button", class: `btn wide ${done ? "pri" : ""}`, onclick: () => this.finish() }, "판 끝내기 · 채점")),

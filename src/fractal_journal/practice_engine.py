@@ -75,6 +75,7 @@ class _Order:
     units: float  # signed
     weight: float
     active_from: int
+    trigger: bool = False  # 조건부 (stop-entry): buy when the price rises to it
 
 
 @dataclass(slots=True)
@@ -148,6 +149,14 @@ def _limit_fill(
     if bar.high >= price:
         return price, False
     return None
+
+
+def _order_fill(bar: ReplayBar, order: _Order) -> tuple[float, bool] | None:
+    """Limit: buy at or below. 조건부: buy at or above (a stop order), so it
+    fills at the trigger, or at the open when the bar gapped through it."""
+    if order.trigger:
+        return _stop_fill(bar, order.price, long=order.units < 0)
+    return _limit_fill(bar, order.price, order.units > 0)
 
 
 def _stop_fill(bar: ReplayBar, stop: float, long: bool) -> tuple[float, bool] | None:
@@ -238,10 +247,10 @@ def _process_orders(book: _Book, bar: ReplayBar, index: int) -> None:
     for order in list(book.orders):
         if order.kind != "entry" or order.active_from > index:
             continue
-        hit = _limit_fill(bar, order.price, order.units > 0)
+        hit = _order_fill(bar, order)
         if hit is not None:
             units = order.units
-            manual_limit = order.order_id.startswith("L")
+            manual_limit = order.order_id.startswith(("L", "C"))
             if manual_limit:  # user limit lines respect the position cap
                 same = book.position == 0 or (book.position > 0) == (units > 0)
                 room = MAX_POSITION_UNITS - abs(book.position) if same else abs(units)
@@ -250,7 +259,7 @@ def _process_orders(book: _Book, bar: ReplayBar, index: int) -> None:
                 bar.time_s,
                 hit[0],
                 units,
-                "limit" if manual_limit else "plan_entry",
+                "trigger" if order.trigger else "limit" if manual_limit else "plan_entry",
                 order.order_id,
                 gap=hit[1],
             )
@@ -269,7 +278,7 @@ def _process_orders(book: _Book, bar: ReplayBar, index: int) -> None:
             continue
         if book.position == 0 or (order.units > 0) == (book.position > 0):
             continue
-        hit = _limit_fill(bar, order.price, order.units > 0)
+        hit = _order_fill(bar, order)
         if hit is None:
             continue
         units = min(abs(order.units), abs(book.position), available)
@@ -277,7 +286,7 @@ def _process_orders(book: _Book, bar: ReplayBar, index: int) -> None:
             bar.time_s,
             hit[0],
             units if order.units > 0 else -units,
-            "target",
+            "trigger" if order.trigger else "target",
             order.order_id,
             gap=hit[1],
         )
@@ -310,7 +319,7 @@ def _apply_intent(
                 order.price = intent.price
                 order.active_from = index + 1
     elif (
-        intent.kind == "place_limit"
+        intent.kind in {"place_limit", "place_trigger"}
         and intent.price is not None
         and intent.fraction is not None
         and intent.side is not None
@@ -328,14 +337,16 @@ def _apply_intent(
         )
         sign = (1.0 if held > 0 else -1.0) if held != 0 else plan_sign
         kind = "entry" if (units > 0) == (sign > 0) else "target"
+        trigger = intent.kind == "place_trigger"
         book.orders.append(
             _Order(
-                f"L{intent.seq}",
+                f"{'C' if trigger else 'L'}{intent.seq}",
                 kind,
                 intent.price,
                 units,
                 round(intent.fraction * 100, 4),
                 index + 1,
+                trigger=trigger,
             ),
         )
     elif intent.kind == "move_stop" and intent.stop is not None:
@@ -468,6 +479,7 @@ def _live(
                 price=o.price,
                 units=round(o.units, 6),
                 weight=o.weight,
+                trigger=o.trigger,
             )
             for o in book.orders
         ),

@@ -354,7 +354,7 @@ export class ChartView {
   }
 
   private color(line: Line): string {
-    return css(line.kind === "buy" ? "--up" : line.kind === "sell" ? "--down" : "--warn");
+    return css(line.kind === "buy" ? "--up" : line.kind === "sell" ? "--down" : line.kind === "pos" ? "--ink" : "--warn");
   }
 
   private addHandle(line: Line): void {
@@ -362,12 +362,12 @@ export class ChartView {
       price: line.price,
       color: this.color(line),
       lineWidth: 1,
-      lineStyle: LineStyle.Dashed,
+      lineStyle: line.kind === "pos" ? LineStyle.Solid : line.trigger ? LineStyle.SparseDotted : LineStyle.Dashed,
       axisLabelVisible: true,
       title: "",
     });
     const el = document.createElement("div");
-    el.className = `handle ${line.kind}${line.plan ? " plan" : ""}`;
+    el.className = `handle ${line.kind}${line.plan ? " plan" : ""}${line.trigger ? " trig" : ""}`;
     const chip = document.createElement("span");
     chip.className = "chip";
     const grip = document.createElement("i");

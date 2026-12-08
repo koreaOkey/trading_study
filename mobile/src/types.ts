@@ -26,6 +26,7 @@ export interface PendingOrder {
   price: number;
   units: number;
   weight: number;
+  trigger?: boolean; // 조건부 (place_trigger)
 }
 
 export interface Fill {

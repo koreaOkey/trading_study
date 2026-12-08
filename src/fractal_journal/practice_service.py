@@ -443,7 +443,7 @@ def _validate_intent(payload: IntentCreate, live: LiveState, plan: TradePlan) ->
             raise PracticeError(PracticeErrorCode.ORDER_NOT_PENDING)
         if payload.kind == "move_order" and payload.price is None:
             raise PracticeError(PracticeErrorCode.PRICE_REQUIRED)
-    elif payload.kind == "place_limit":
+    elif payload.kind in {"place_limit", "place_trigger"}:
         if payload.fraction is None:
             raise PracticeError(PracticeErrorCode.FRACTION_REQUIRED)
         if payload.price is None or payload.side is None:

@@ -355,7 +355,9 @@ def execution_score(
     tightened = sum(1 for move in live.stop_moves if move.change == "tightened")
     cancels = sum(1 for intent in session.intents if intent.kind == "cancel")
     moves = sum(1 for intent in session.intents if intent.kind == "move_order")
-    limits = sum(1 for intent in session.intents if intent.kind == "place_limit")
+    limits = sum(
+        1 for intent in session.intents if intent.kind in {"place_limit", "place_trigger"}
+    )
     actual_r = total_r(actual)
     return ExecutionScore(
         actual_r=actual_r,

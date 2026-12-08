@@ -3,7 +3,7 @@
 import type { PriceSpace } from "./ticks";
 import type { LiveState } from "./types";
 
-export type LineKind = "buy" | "sell" | "stop";
+export type LineKind = "buy" | "sell" | "stop" | "pos";
 export type Outcome = "move" | "fill" | "nohold";
 
 export interface Line {
@@ -14,6 +14,8 @@ export interface Line {
   exit: boolean; // closes a position (target / opposite-side limit)
   removable: boolean;
   plan?: boolean; // plan-phase draft line (move only, no fills)
+  trigger?: boolean; // 조건부: buy fills when the price rises to it (sell: falls)
+  title?: string; // 포지션선 text (평가 R)
   n?: number; // plan line number (진입 1, 목표 2)
 }
 
@@ -29,10 +31,21 @@ export function lineLabel(line: Line, space: PriceSpace, holding: number): strin
     const role = line.exit ? "목표" : "진입";
     return `계획 ${role} ${line.n ?? 1} · ${pct(line.fraction)} · ${price}`;
   }
-  if (line.kind === "stop") return `손절 · ${price}`;
+  if (line.kind === "pos") return line.title ?? `포지션 · ${price}`;
+  if (line.kind === "stop") return `손절(SL) · ${price}`;
+  // OKX: "지정가 · 매수 · 50% · 304,500 ×"
   const name = line.kind === "buy" ? "매수" : "매도";
+  const type = line.trigger
+    ? "조건부"
+    : line.id.startsWith("E")
+      ? "계획"
+      : line.id.startsWith("T")
+        ? "목표"
+        : line.exit
+          ? "청산"
+          : "지정가";
   const none = line.exit && holding <= 0 ? " (보유 없음)" : "";
-  return `${name} ${pct(line.fraction)} · ${price}${none}`;
+  return `${type} · ${name} ${pct(line.fraction)} · ${price}${none}`;
 }
 
 /** Lines for the trading phase from the server's live state. */
@@ -44,6 +57,7 @@ export function linesFromLive(live: LiveState, space: PriceSpace): Line[] {
     fraction: Math.abs(order.units),
     exit: order.kind === "target",
     removable: true,
+    trigger: order.trigger === true,
   }));
   if (live.stop != null) {
     lines.push({
@@ -69,8 +83,10 @@ export function dropOutcome(
   current: number,
   holding: number,
 ): Outcome {
-  if (line.kind === "stop" || line.plan) return "move";
-  const crossing = line.kind === "buy" ? price >= current : price <= current;
+  if (line.kind === "stop" || line.kind === "pos" || line.plan) return "move";
+  // a limit fills when dropped through the price; a 조건부 when dropped back across it
+  const through = (line.kind === "buy") !== (line.trigger === true);
+  const crossing = through ? price >= current : price <= current;
   if (!crossing) return "move";
   if (line.exit && holding <= 0) return "nohold";
   return "fill";
@@ -141,6 +157,10 @@ export function describeDrag(
   }
   // A limit inside the bar that just finished does not fill on that bar: buying
   // its low after the fact would be hindsight. It waits for the next bar.
+  if (line.trigger) {
+    const how = line.kind === "buy" ? "올라와 닿으면 매수" : "내려와 닿으면 매도";
+    return { outcome, price, text: `조건부 ${name} ${where} · ${how}` };
+  }
   const bar = opts.bar;
   const inBar =
     bar != null && (line.kind === "buy" ? price >= bar.low : price <= bar.high);

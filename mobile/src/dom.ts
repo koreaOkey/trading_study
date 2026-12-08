@@ -135,6 +135,7 @@ interface Prefs {
   size: number; // sheet-row 매수·매도 fraction
   dragPlay: boolean; // auto / fast-forward keeps running while an order line is dragged
   mult: number; // ⏩ speed multiplier (1 = 보통)
+  acct: boolean; // 가상 계좌 환산 (1R = 계좌의 1%) in the 주문표
   autoFinish: boolean; // trade done (entries ≥ 100%, back to flat) → score and reveal
 }
 
@@ -157,6 +158,7 @@ const DEFAULT_PREFS: Prefs = {
   dragPlay: false,
   mult: 1,
   autoFinish: true,
+  acct: true,
 };
 
 export function prefs(): Prefs {
