@@ -139,6 +139,7 @@ export class ChartView {
     });
     this.markers = createSeriesMarkers(this.candles, []);
     (window as unknown as { __trfjChart?: IChartApi }).__trfjChart = this.chart; // e2e tests
+    (window as unknown as { __trfjView?: unknown }).__trfjView = this; // e2e tests
     box.addEventListener("pointerdown", (e) => this.pressStart(e));
     box.addEventListener("pointermove", (e) => this.pressMove(e));
     box.addEventListener("pointerup", (e) => {

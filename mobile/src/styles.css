@@ -262,3 +262,43 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .donecard .row { display: flex; gap: 8px; justify-content: center; }
 .donecard .btn { min-height: 38px; flex: 1; }
 .afterexit { margin-top: 6px; line-height: 1.5; }
+
+/* 기록 tab */
+.tabs { display: flex; gap: 6px; margin: 4px 0 12px; }
+.tabs a { flex: 1; text-align: center; padding: 9px 0; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); text-decoration: none; font-weight: 700; }
+.tabs a.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.filters { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.filters .seg button { min-height: 32px; font-size: 12.5px; }
+.rec-links { margin: 6px 0 10px; }
+.rec-links .btn { min-height: 34px; text-decoration: none; display: inline-flex; align-items: center; }
+.recs li.rec { border-left: 3px solid var(--line); padding-left: 8px; }
+.recs li.rec.win { border-left-color: var(--up); }
+.recs li.rec.loss { border-left-color: var(--down); }
+.recs li.rec a { display: block; color: inherit; text-decoration: none; }
+.rec-top { display: flex; gap: 8px; align-items: baseline; }
+.rec-top b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-r { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; margin-top: 2px; }
+.rec-act { gap: 6px; margin: 6px 0 2px; }
+.rec-act .btn { min-height: 34px; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; flex: 1; }
+.badge { font-size: 11px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.badge.trading { border-color: var(--accent); color: var(--accent); }
+.stat-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.stat-table th, .stat-table td { padding: 5px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.stat-table th:first-child, .stat-table td:first-child { text-align: left; }
+.curve-box { margin: 4px 0; }
+.curve { width: 100%; height: 150px; display: block; }
+.curve .zero { stroke: var(--line); stroke-dasharray: 3 3; }
+.curve path { fill: none; stroke-width: 2.2; }
+.curve path.up { stroke: var(--up); }
+.curve path.down { stroke: var(--down); }
+.row.between { justify-content: space-between; }
+/* 매매 다시 보기 */
+.timeline { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.timeline li { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 8px; align-items: center; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); cursor: pointer; }
+.timeline li.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.timeline .t { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.timeline .l { font-size: 13px; min-width: 0; }
+.timeline img { height: 64px; width: auto; max-width: 120px; object-fit: cover; object-position: top; border-radius: 6px; border: 1px solid var(--line); }
+.tl-ctl { gap: 6px; }
+.tl-ctl .btn { min-height: 36px; flex: 1 1 auto; }
+.btn.more { width: 100%; min-height: 36px; margin: 4px 0 8px; }

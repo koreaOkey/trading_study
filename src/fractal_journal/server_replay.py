@@ -1123,8 +1123,12 @@ class ServerReplay:
         return buckets if complete else buckets[:-1]
 
     # ── chart ─────────────────────────────────────────────────────────────
-    def chart(
-        self, session: PracticeSession, res: str, since: int | None = None
+    def chart(  # noqa: PLR0913
+        self,
+        session: PracticeSession,
+        res: str,
+        since: int | None = None,
+        until: int | None = None,
     ) -> ChartBars:
         res = _norm(res)
         if res not in self.chart_resolutions(session):
@@ -1134,6 +1138,9 @@ class ServerReplay:
         cursor = session.cursor_s or 0
         if session.phase is SessionPhase.FINISHED:
             cursor = max(cursor, self._review_cursor(session))
+        if until is not None:
+            # Review (매매 다시 보기): the chart as it was at an earlier cursor.
+            cursor = min(cursor, until)
         d0_open = int(problem.windows[0].open_utc.timestamp())
         history = self._history(session, res)
         revealed = self.revealed(session, cursor)

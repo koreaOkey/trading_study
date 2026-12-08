@@ -64,6 +64,9 @@ export interface TradePlan {
   decision_resolution: string;
   exit_rule: string;
   no_stop: boolean;
+  scenario?: string; // 그때 고른 이유
+  tags?: string[];
+  replay_time_s?: number; // cursor at the lock
 }
 
 export interface StylePreset {
@@ -234,4 +237,70 @@ export interface VolumeProfileView {
   poc: number | null;
   bars: number;
   source: string;
+}
+
+// ── 기록 tab (/records, docs/mobile-replay.md §9.12) ─────────────────────────
+export interface RecordRow {
+  session_id: string;
+  feed: string; // server (phone) / tradingview (MacBook)
+  phase: Phase;
+  style: "scalp" | "swing";
+  market: Market;
+  name: string;
+  tv_symbol: string;
+  day: string;
+  created_at_utc: string;
+  finished_at_utc: string | null;
+  theme_label: string | null;
+  leader_rank: number | null;
+  side: string | null;
+  decision_resolution: string | null;
+  actual_r: number | null;
+  plan_r: number | null;
+  diff_r: number | null;
+  adherent: boolean | null;
+  traded: boolean | null;
+  luck_percentile: number | null;
+  mask_symbol: boolean;
+  mask_date: boolean;
+}
+
+export interface GroupStats {
+  sessions: number;
+  win_rate: number | null;
+  mean_r: number | null;
+  total_r: number;
+}
+
+export interface StyleStats {
+  style: string;
+  sessions_finished: number;
+  overall: GroupStats;
+  plan_overall: GroupStats;
+  adherent: GroupStats;
+  deviated: GroupStats;
+  by_market: Record<string, GroupStats>;
+  by_theme: Record<string, GroupStats>;
+  by_decision_resolution: Record<string, GroupStats>;
+  by_feed: Record<string, GroupStats>;
+  mean_luck_percentile: number | null;
+}
+
+export interface RecordStats {
+  sessions: number;
+  stats: { sessions_finished: number; by_style: Record<string, StyleStats> };
+  curve: { session_id: string; finished_at_utc: string | null; r: number; cumulative_r: number }[];
+  mean_plan_gap_r: number | null;
+  luck_min_sessions: number;
+}
+
+export interface RecordDetail {
+  row: RecordRow;
+  session: {
+    plan: (TradePlan & { scenario?: string; tags?: string[] }) | null;
+    intents: { seq: number; kind: string; price?: number | null; stop?: number | null; fraction?: number | null; side?: string | null; note?: string; tags?: string[]; replay_time_s: number }[];
+    score: SessionScore | null;
+    problem: PublicProblem & Record<string, unknown>;
+  };
+  has_views: boolean;
 }

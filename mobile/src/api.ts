@@ -65,6 +65,17 @@ export async function api<T>(
   return (await response.json()) as T;
 }
 
+/** An image behind the token (thumbnails): an object URL, or null. */
+export async function apiBlobUrl(path: string): Promise<string | null> {
+  try {
+    const response = await fetch(BASE + path, { headers: { Authorization: `Bearer ${token()}` } });
+    if (!response.ok) return null;
+    return URL.createObjectURL(await response.blob());
+  } catch {
+    return null;
+  }
+}
+
 const MESSAGES: Record<string, string> = {
   invalid_api_token: "토큰이 맞지 않습니다. 다시 넣어 주세요.",
   api_token_required: "서버에 토큰이 설정되지 않았습니다.",

@@ -318,3 +318,124 @@ def test_drawings_round_trip_beside_the_session(replay: ServerReplay) -> None:
     assert replay.get(sid).session_id == sid
     with pytest.raises(ValidationError):
         DrawingsDoc.model_validate({"drawings": [{"id": "x", "kind": "fib", "pts": [{"t": 1, "p": 1.0}]}]})
+
+
+def test_records_rows_stats_and_review_chart(replay: ServerReplay) -> None:
+    from fractal_journal.server_records import RecordFilter, RecordService  # noqa: PLC0415
+
+    records = RecordService(replay.store)
+    sid = _lock(replay)
+    replay.step(sid, StepRequest(n=3))
+    live = replay.get(sid)
+    [row] = records.rows(RecordFilter())
+    assert row.session_id == sid
+    assert row.phase == "trading"
+    assert row.actual_r is None
+    assert records.rows(RecordFilter(market="kr")) == []
+    replay.add_intent(sid, ServerIntentCreate(kind="buy", fraction=1.0))
+    replay.step(sid, StepRequest(n=2))
+    replay.add_intent(sid, ServerIntentCreate(kind="sell", fraction=1.0))
+    finished = replay.finish(sid)
+    assert finished.score is not None
+    [row] = records.rows(RecordFilter(feed="server"))
+    assert row.phase == "finished"
+    assert row.actual_r == finished.score.execution.actual_r
+    assert row.adherent is False
+    stats = records.stats(30, RecordFilter())
+    assert stats.sessions == 1
+    assert len(stats.curve) == 1
+    assert stats.curve[0].cumulative_r == pytest.approx(row.actual_r or 0, abs=1e-3)
+    assert stats.stats.by_style["scalp"].overall.sessions == 1
+    win = records.rows(RecordFilter(result="win"))
+    loss = records.rows(RecordFilter(result="loss"))
+    assert len(win) + len(loss) == 1
+    detail = records.detail(sid)
+    assert "bars" not in detail.session
+    assert detail.session["intents"]
+    assert detail.has_views is False
+    # review chart at an earlier cursor: no bar after it
+    at = live.cursor_s or 0
+    early = replay.chart(finished, "5", until=at)
+    assert early.cursor_s == at
+    assert all(bar[0] < at for bar in early.bars)
+    assert replay.chart(finished, "5").cursor_s > at
+
+
+def test_screen_views_append_with_thumbnail(replay: ServerReplay) -> None:
+    import base64  # noqa: PLC0415
+
+    from fractal_journal.server_records import RecordService, ViewCreate  # noqa: PLC0415
+
+    records = RecordService(replay.store)
+    sid = _lock(replay)
+    jpeg = base64.b64encode(b"\xff\xd8\xff\xe0" + b"0" * 100).decode()
+    first = records.add_view(
+        sid,
+        ViewCreate.model_validate(
+            {
+                "kind": "plan_lock",
+                "res": "5",
+                "cursor_s": _open_s(),
+                "range": {"from": 1, "to": 2},
+                "lines": [{"kind": "stop", "price": 90}],
+                "thumb": f"data:image/jpeg;base64,{jpeg}",
+            }
+        ),
+    )
+    second = records.add_view(
+        sid, ViewCreate.model_validate({"kind": "res", "res": "1", "thumb": "bm90IGpwZWc="})
+    )
+    assert (first.seq, second.seq) == (0, 1)
+    assert first.thumb is True
+    assert second.thumb is False  # not a JPEG: dropped, the record stays
+    views = records.views(sid)
+    assert [v.kind for v in views] == ["plan_lock", "res"]
+    assert views[0].model_dump()["lines"] == [{"kind": "stop", "price": 90}]
+    assert records.thumb_path(sid, 0).read_bytes().startswith(b"\xff\xd8\xff")
+    assert records.detail(sid).has_views
+    with pytest.raises(ValidationError):
+        ViewCreate.model_validate({"kind": "nope", "res": "5"})
+
+
+def test_record_routes(tmp_path: Path) -> None:
+    _store(tmp_path / "ms")
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data",
+            screenshot_dir=tmp_path / "data" / "screenshots",
+            api_token=TOKEN,
+            practice_bank_path=tmp_path / "missing.json",
+            mobile_store_dir=tmp_path / "ms",
+        ),
+        provider=FixtureOhlcvProvider(),
+    )
+    client = TestClient(app)
+    assert client.get("/api/practice/server/records").status_code == 401
+    created = client.post(
+        "/api/practice/server/sessions",
+        json={"market": "crypto", "style": "scalp", "mode": "random"},
+        headers=HEADERS,
+    )
+    sid = created.json()["session"]["session_id"]
+    rows = client.get("/api/practice/server/records?feed=server", headers=HEADERS)
+    assert rows.status_code == 200, rows.text
+    assert [r["session_id"] for r in rows.json()] == [sid]
+    assert client.get("/api/practice/server/records?feed=tradingview", headers=HEADERS).json() == []
+    stats = client.get("/api/practice/server/records/stats?market=crypto", headers=HEADERS)
+    assert stats.status_code == 200, stats.text
+    assert stats.json()["sessions"] == 0
+    assert stats.json()["luck_min_sessions"] == 30
+    detail = client.get(f"/api/practice/server/records/{sid}", headers=HEADERS)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["row"]["feed"] == "server"
+    url = f"/api/practice/server/sessions/{sid}/views"
+    added = client.post(url, json={"kind": "res", "res": "15", "cursor_s": 1}, headers=HEADERS)
+    assert added.status_code == 200, added.text
+    assert client.post(url, json={"kind": "res", "res": "15"}).status_code == 401
+    assert [v["kind"] for v in client.get(url, headers=HEADERS).json()] == ["res"]
+    assert client.get(f"{url}/0/thumb", headers=HEADERS).status_code == 404
+    chart = client.get(
+        f"/api/practice/server/sessions/{sid}/chart?res=5&until=1", headers=HEADERS
+    )
+    assert chart.status_code == 200
+    assert chart.json()["cursor_s"] == 1

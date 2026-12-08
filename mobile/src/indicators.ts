@@ -309,9 +309,19 @@ export class Indicators {
     this.barSeconds = res === "W" ? 7 * 86_400 : res === "D" ? 86_400 : Number(res) * 60;
   }
 
+  private override: { ich: boolean; vp: boolean; lower: boolean } | null = null;
+
   private settings(): { ich: boolean; vp: boolean; lower: boolean } {
+    if (this.override) return this.override;
     const p = prefs();
     return { ich: p.ind.ich, vp: p.ind.vp, lower: p.ind.lower };
+  }
+
+  /** 매매 다시 보기: show the indicators as they were (null = this device's settings). */
+  setOverride(ind: { ich: boolean; vp: boolean; lower: boolean } | null): void {
+    this.override = ind;
+    this.apply();
+    this.update(this.data);
   }
 
   /** Create / remove optional parts to match the chips. */

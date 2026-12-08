@@ -2,6 +2,7 @@
 
 import { ApiError, api, message, setToken, takeTokenFromHash, token } from "./api";
 import { h, prefs, put, savePrefs, seg, toast, toggle } from "./dom";
+import { renderRecordDetail, renderRecordList, renderRecordStats } from "./records";
 import { SessionScreen } from "./session";
 import type { ServerView, SessionSummary } from "./types";
 
@@ -67,7 +68,38 @@ function route(): void {
     });
     return;
   }
+  const rec = /^#r(?:\/([0-9a-z]+))?$/.exec(location.hash);
+  if (rec) {
+    renderRecords(rec[1] ?? "");
+    return;
+  }
   void renderHome();
+}
+
+function tabs(on: "new" | "rec"): HTMLElement {
+  return h(
+    "nav",
+    { class: "tabs", role: "tablist" },
+    h("a", { href: "#", role: "tab", class: on === "new" ? "on" : "", "aria-selected": String(on === "new") }, "새 판"),
+    h("a", { href: "#r", role: "tab", class: on === "rec" ? "on" : "", "aria-selected": String(on === "rec") }, "기록"),
+  );
+}
+
+function renderRecords(sub: string): void {
+  const body = h("div", { class: "records" });
+  put(
+    app,
+    h(
+      "main",
+      { class: "home" },
+      h("header", { class: "home-top" }, h("h1", {}, "공부방"), h("span", { class: "muted small" }, sub === "stats" ? "누적 통계" : "판 기록")),
+      tabs("rec"),
+      body,
+    ),
+  );
+  if (sub === "stats") void renderRecordStats(body);
+  else if (sub) void renderRecordDetail(body, sub);
+  else void renderRecordList(body);
 }
 
 function renderLogin(): void {
@@ -176,6 +208,7 @@ async function renderHome(): Promise<void> {
       "main",
       { class: "home" },
       h("header", { class: "home-top" }, h("h1", {}, "공부방"), h("span", { class: "muted small" }, "매매 연습 · 서버 리플레이")),
+      tabs("new"),
       h("section", {}, h("h2", {}, "이어 하기"), resume),
       form,
       h(

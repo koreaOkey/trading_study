@@ -3,12 +3,13 @@
 import type { CandlestickData, Time, UTCTimestamp } from "lightweight-charts";
 import { TickMarkType } from "lightweight-charts";
 
-import { api, message } from "./api";
+import { ApiError, api, apiBlobUrl, message } from "./api";
 import { ChartView, type Marker } from "./chart";
 import { h, prefs, put, savePrefs, seg, signedR, toast, toggle, tone } from "./dom";
 import { Indicators } from "./indicators";
 import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
 import { DrawLayer, type Drawing } from "./drawings";
+import { rebuildTimeline, thumbnail, VIEW_LABEL, ViewRecorder, type ViewItem, type ViewKind, type ViewSnap } from "./views";
 
 const barSeconds = (res: string): number => (res === "W" ? 7 * 86_400 : res === "D" ? 86_400 : Number(res) * 60);
 import {
@@ -33,7 +34,7 @@ import {
   wallDate,
   wallHM,
 } from "./ticks";
-import type { Bar, ChartBars, Fill, ServerView, StepResult, VolumeProfileView } from "./types";
+import type { Bar, ChartBars, Fill, RecordDetail, ServerView, StepResult, VolumeProfileView } from "./types";
 
 export const RES_LABEL: Record<string, string> = {
   "1": "1분",
@@ -138,10 +139,13 @@ export class SessionScreen {
       saved && offered.includes(saved)
         ? saved
         : s.plan?.decision_resolution ?? (offered.includes("5") ? "5" : offered[0] ?? "D");
+    this.rec = new ViewRecorder(this.id);
+    this.rec.flush();
     this.build();
     await this.loadChart();
     if (s.phase === "issued") this.draft = this.initialDraft();
     this.refresh();
+    if (s.phase === "finished") void this.loadTimeline();
   }
 
   private build(): void {
@@ -438,6 +442,9 @@ export class SessionScreen {
     }
   }
 
+  private drawIds: string[] = [];
+  private finalDrawings: Drawing[] = [];
+
   private async loadDrawings(): Promise<void> {
     const local = this.localDrawings();
     let list = local;
@@ -448,10 +455,25 @@ export class SessionScreen {
     } catch {
       this.drawServer = false; // older backend: keep them on this device
     }
-    if (!this.destroyed) this.draw.set(list);
+    this.drawIds = list.map((d) => d.id);
+    this.finalDrawings = list;
+    if (!this.destroyed && !this.review) this.draw.set(list);
   }
 
   private saveDrawings(list: Drawing[]): void {
+    if (this.review) return; // 매매 다시 보기 shows old versions; never save them
+    const ids = list.map((d) => d.id);
+    const kind: ViewKind =
+      !list.length && this.drawIds.length > 1
+        ? "draw_clear"
+        : ids.length > this.drawIds.length
+          ? "draw_add"
+          : ids.length < this.drawIds.length
+            ? "draw_delete"
+            : "draw_edit";
+    this.drawIds = ids;
+    this.finalDrawings = list;
+    this.record(kind);
     localStorage.setItem(this.drawKey(), JSON.stringify(list));
     if (!this.pop.hidden && this.popKind === "draw") this.renderPop();
     if (!this.drawServer) return;
@@ -600,6 +622,10 @@ export class SessionScreen {
 
   /** Lines, fill markers and the average line from the server state. */
   private drawState(): void {
+    if (this.review) {
+      this.drawReview();
+      return;
+    }
     const s = this.view.session;
     const live = s.live;
     if (s.phase === "issued" && this.draft) {
@@ -626,6 +652,318 @@ export class SessionScreen {
       marks.push({ time: after.lo.time, price: after.lo.price, buy: true, text: "청산 뒤 최저", extreme: true });
     }
     this.cv.setMarkers(marks);
+  }
+
+  // ── 화면 기록 ─────────────────────────────────────────────────────────
+  private rec!: ViewRecorder;
+
+  private liveLines(): Line[] {
+    const s = this.view.session;
+    if (s.phase === "issued" && this.draft) return draftLines(this.draft);
+    if (s.phase === "trading" && s.live && !this.view.server.at_end) return linesFromLive(s.live, this.space);
+    return [];
+  }
+
+  private intentLabel(body: Record<string, unknown>): string {
+    const kind = String(body.kind);
+    const price = (body.price ?? body.stop) as number | undefined;
+    const at = price != null ? ` ${this.space.fmt(this.space.disp(price))}` : "";
+    if (kind === "buy" || kind === "sell") return `${VIEW_LABEL[kind]} ${pct(Number(body.fraction ?? 1))} (바로)`;
+    if (kind === "place_limit") return `${body.side === "sell" ? "매도" : "매수"} 지정가 걸기${at}`;
+    return `${VIEW_LABEL[kind] ?? kind}${at}`;
+  }
+
+  /** What the screen shows right now, after an action (never during review). */
+  private record(kind: ViewKind, label = ""): void {
+    if (this.review || !this.rec || this.destroyed) return;
+    const s = this.view.session;
+    if (s.phase === "issued" && kind !== "plan_lock") return;
+    const live = s.live;
+    let range: ViewSnap["range"] = null;
+    let price: ViewSnap["price"] = { auto: true, lo: null, hi: null };
+    try {
+      const r = this.cv.chart.timeScale().getVisibleRange();
+      if (r) range = { from: Number(r.from), to: Number(r.to) };
+      const ps = this.cv.chart.priceScale("right");
+      const pr = ps.getVisibleRange();
+      price = { auto: ps.options().autoScale, lo: pr?.from ?? null, hi: pr?.to ?? null };
+    } catch {
+      // not laid out yet
+    }
+    this.rec.add({
+      kind,
+      label: label || VIEW_LABEL[kind] || kind,
+      cursor_s: s.cursor_s,
+      res: this.res,
+      at_client_ms: Date.now(),
+      range,
+      price,
+      ind: { ...prefs().ind },
+      panes: this.cv.chart.panes().map((p) => Math.round(p.getStretchFactor() * 1000) / 1000),
+      drawings: this.draw.drawings.map((d) => ({ ...d, pts: d.pts.map((pt) => ({ ...pt })) })),
+      lines: this.liveLines(),
+      fills: live?.fills.length ?? 0,
+      position: live?.position_units ?? 0,
+      thumb: thumbnail(this.cv.chart),
+    });
+  }
+
+  // ── 매매 다시 보기 (finished sessions) ────────────────────────────────
+  private timeline: ViewItem[] | null = null;
+  private timelineNote = "";
+  private review: { i: number; after: boolean; playing: boolean; cut: number } | null = null;
+  private reviewItem: ViewItem | null = null;
+  private thumbs = new Map<number, string>();
+
+  private async loadTimeline(): Promise<void> {
+    const s = this.view.session;
+    let items: ViewItem[] = [];
+    let serverViews = true;
+    try {
+      const rows = await api<ViewItem[]>("GET", `/sessions/${this.id}/views`);
+      items = rows.map((v) => ({ ...v, thumb: v.thumb ? true : null }));
+    } catch (error) {
+      serverViews = !(error instanceof ApiError && (error.status === 404 || error.status === 405));
+    }
+    const local = this.rec.local();
+    if (local.length) {
+      const start = items.length;
+      items = [...items, ...local.map((v, i) => ({ ...v, seq: start + i, thumb: v.thumb ?? null }))];
+    }
+    const decision = s.plan?.decision_resolution ?? this.res;
+    if (items.length) {
+      this.timelineNote = serverViews
+        ? local.length
+          ? `화면 기록 ${items.length}개 (${local.length}개는 아직 이 기기에만 있음)`
+          : `화면 기록 ${items.length}개`
+        : `서버 업데이트 대기 · 이 기기에 있는 화면 기록 ${items.length}개만 보입니다`;
+    } else {
+      // No screen record: rebuild from the server's intents and fills.
+      let intents: RecordDetail["session"]["intents"] = [];
+      try {
+        intents = (await api<RecordDetail>("GET", `/records/${this.id}`)).session.intents;
+      } catch {
+        // older backend: fills only
+      }
+      const fills = s.score?.live?.fills ?? s.live?.fills ?? [];
+      const sec = 60; // fills are stamped with their 1-minute scoring bar
+      items = rebuildTimeline(
+        s.plan?.replay_time_s ?? null,
+        decision,
+        intents,
+        fills,
+        (real) => this.space.fmt(this.space.disp(real)),
+        sec,
+      );
+      this.timelineNote = `화면 기록 없음 · 서버의 주문·체결로 복원 (봉 단위 = 판단 봉 ${RES_LABEL[decision] ?? decision}${intents.length ? "" : " · 주문 기록은 서버 업데이트 뒤"})`;
+    }
+    this.timeline = items;
+    if (!this.destroyed) this.refresh();
+  }
+
+  private async thumbUrl(item: ViewItem): Promise<string | null> {
+    if (typeof item.thumb === "string") return item.thumb;
+    if (item.thumb !== true) return null;
+    const hit = this.thumbs.get(item.seq);
+    if (hit) return hit;
+    const url = await apiBlobUrl(`/sessions/${this.id}/views/${item.seq}/thumb`);
+    if (url) this.thumbs.set(item.seq, url);
+    return url;
+  }
+
+  private chartAt(res: string, until: number | null): Promise<ChartBars> {
+    const q = until == null ? "" : `&until=${until}`;
+    return api<ChartBars>("GET", `/sessions/${this.id}/chart?res=${encodeURIComponent(res)}${q}`);
+  }
+
+  /** Put the chart back exactly as it was at timeline item i. */
+  private async restoreAt(i: number, keepRange = false): Promise<void> {
+    const items = this.timeline ?? [];
+    const it = items[i];
+    if (!it) return;
+    const after = this.review?.after ?? false;
+    this.review = { i, after, playing: this.review?.playing ?? false, cut: 0 };
+    this.reviewItem = it;
+    const offered = this.view.server.chart_resolutions;
+    this.res = offered.includes(it.res) ? it.res : this.res;
+    this.ind.setResolution(this.res);
+    const at = it.cursor_s ?? this.view.session.cursor_s ?? 0;
+    const [chart, full] = await Promise.all([this.chartAt(this.res, at), after ? this.chartAt(this.res, null) : null]);
+    let data = this.candles(chart.bars);
+    // A backend without ?until: cut here (bars that started before the cursor).
+    if (chart.cursor_s > at) data = data.filter((d) => Number((d.customValues as { t: number }).t) < at);
+    const cut = data.length;
+    if (full) {
+      const last = Number((data[cut - 1]?.customValues as { t?: number } | undefined)?.t ?? 0);
+      const fade = "rgba(140, 148, 165, 0.38)";
+      const rest = this.candles(full.bars)
+        .filter((d) => Number((d.customValues as { t: number }).t) > last)
+        .map((d) => ({ ...d, color: fade, wickColor: fade, borderColor: fade }));
+      data = [...data, ...rest];
+    }
+    this.review.cut = cut;
+    const kept = keepRange ? this.cv.chart.timeScale().getVisibleRange() : null;
+    this.cv.setBars(data, isDaily(this.res) ? 120 : 100);
+    if (kept) this.cv.chart.timeScale().setVisibleRange(kept);
+    this.cv.setFuture(false);
+    this.ind.setOverride(it.ind ?? null);
+    if (it.panes?.length) {
+      const panes = this.cv.chart.panes();
+      it.panes.forEach((f, k) => panes[k]?.setStretchFactor(f));
+    }
+    if (!keepRange) {
+      if (it.range) this.cv.chart.timeScale().setVisibleRange({ from: it.range.from as UTCTimestamp, to: it.range.to as UTCTimestamp });
+      else this.cv.chart.timeScale().setVisibleLogicalRange({ from: cut - 100, to: cut + 6 });
+      const ps = this.cv.chart.priceScale("right");
+      if (it.price && !it.price.auto && it.price.lo != null && it.price.hi != null) {
+        ps.setAutoScale(false);
+        ps.setVisibleRange({ from: it.price.lo, to: it.price.hi });
+      } else ps.setAutoScale(true);
+    }
+    this.draw.set(it.drawings ?? this.finalDrawings);
+    this.refresh();
+    this.sheetBody.querySelector(`[data-seq="${it.seq}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  private drawReview(): void {
+    const it = this.reviewItem;
+    const review = this.review;
+    if (!it || !review) return;
+    this.cv.setLines((it.lines ?? []).map((l) => ({ ...l, removable: false })));
+    this.cv.setAverage(null);
+    const at = it.cursor_s ?? 0;
+    const fills = (this.view.session.score?.live?.fills ?? []).filter((f) => f.time_s < at);
+    const marks = this.markers(fills);
+    const bars = this.cv.bars();
+    const bar = bars[Math.max(0, review.cut - 1)];
+    if (bar) marks.push({ time: bar.time as number, price: bar.high, buy: false, text: `▶ ${it.label}`, extreme: true });
+    this.cv.setMarkers(marks);
+  }
+
+  private async exitReview(): Promise<void> {
+    this.review = null;
+    this.reviewItem = null;
+    this.ind.setOverride(null);
+    const s = this.view.session;
+    this.res = prefs().res[s.style] && this.view.server.chart_resolutions.includes(prefs().res[s.style]!) ? prefs().res[s.style]! : this.res;
+    this.cv.chart.priceScale("right").setAutoScale(true);
+    await this.loadChart();
+    this.draw.set(this.finalDrawings);
+    this.refresh();
+  }
+
+  private toggleAfter(): void {
+    if (!this.review) return;
+    this.review.after = !this.review.after;
+    void this.restoreAt(this.review.i, true);
+  }
+
+  /** ▶ 재생: from this action on, follow my resolution/zoom and let the bars flow (배속). */
+  private async play(): Promise<void> {
+    const items = this.timeline ?? [];
+    if (!items.length) return;
+    if (this.review?.playing) {
+      this.review.playing = false;
+      this.refresh();
+      return;
+    }
+    let i = this.review ? this.review.i : 0;
+    await this.restoreAt(i);
+    if (!this.review) return;
+    this.review.playing = true;
+    this.review.after = false;
+    this.refresh();
+    const full = new Map<string, CandlestickData<Time>[]>();
+    while (this.review?.playing && i < items.length - 1) {
+      const next = items[i + 1]!;
+      const res = this.res;
+      if (!full.has(res)) full.set(res, this.candles((await this.chartAt(res, null)).bars));
+      const all = full.get(res)!;
+      const from = Number((this.cv.bars().at(-1)?.customValues as { t?: number } | undefined)?.t ?? 0);
+      const to = next.cursor_s ?? from;
+      const flow = all.filter((d) => {
+        const t = Number((d.customValues as { t: number }).t);
+        return t > from && t < to;
+      });
+      const mult = prefs().mult || 1;
+      const per = Math.max(1, Math.ceil(flow.length / 40)); // at most ~40 frames between two actions
+      for (let k = 0; k < flow.length && this.review?.playing; k += per) {
+        this.cv.mergeBars(flow.slice(k, k + per));
+        await sleep(110 / mult);
+      }
+      if (!this.review?.playing) break;
+      i += 1;
+      await this.restoreAt(i, next.res === res && !next.range);
+      await sleep(500 / mult);
+    }
+    if (this.review) this.review.playing = false;
+    this.refresh();
+  }
+
+  private renderTimeline(): HTMLElement | null {
+    const items = this.timeline;
+    if (!items) return this.section("매매 다시 보기", h("p", { class: "muted small" }, "불러오는 중…"));
+    if (!items.length) return this.section("매매 다시 보기", h("p", { class: "muted small" }, "행동 기록이 없습니다."));
+    const review = this.review;
+    const i = review?.i ?? -1;
+    const list = h(
+      "ol",
+      { class: "timeline" },
+      ...items.map((it, k) => {
+        const img = h("img", { alt: "", loading: "lazy", hidden: true });
+        void this.thumbUrl(it).then((url) => {
+          if (url) {
+            (img as HTMLImageElement).src = url;
+            img.hidden = false;
+          }
+        });
+        return h(
+          "li",
+          { class: k === i ? "on" : "", "data-seq": String(it.seq), onclick: () => void this.restoreAt(k) },
+          h("span", { class: "t" }, this.cursorLabel(it.cursor_s)),
+          h("span", { class: "l" }, it.label, it.res ? h("small", { class: "muted" }, ` · ${RES_LABEL[it.res] ?? it.res}`) : null),
+          img,
+        );
+      }),
+    );
+    return this.section(
+      "매매 다시 보기",
+      h("p", { class: "muted small" }, this.timelineNote),
+      h(
+        "div",
+        { class: "row wrap tl-ctl" },
+        h("button", { type: "button", class: "btn", disabled: i <= 0, onclick: () => void this.restoreAt(i - 1) }, "◀ 이전 행동"),
+        h("button", { type: "button", class: "btn", disabled: i >= items.length - 1, onclick: () => void this.restoreAt(i + 1) }, "다음 행동 ▶"),
+        h("button", { type: "button", class: `btn${review?.playing ? " on" : ""}`, onclick: () => void this.play() }, review?.playing ? "⏸ 멈춤" : `▶ 재생 ${prefs().mult || 1}×`),
+        review ? toggle("이 뒤 봉 보기", review.after, () => this.toggleAfter()) : null,
+        review ? h("button", { type: "button", class: "btn", onclick: () => void this.exitReview() }, "전체 보기") : null,
+      ),
+      list,
+    );
+  }
+
+  /** 내 계획 (그때 고른 이유·메모 포함). */
+  private renderMyPlan(): HTMLElement | null {
+    const plan = this.view.session.plan;
+    if (!plan) return null;
+    const VIEW: Record<string, string> = { up: "상승", down: "하락", range: "횡보", sideways: "횡보" };
+    const SIDE: Record<string, string> = { long: "롱(사서 팔기)", short: "숏", watch: "관망" };
+    const price = (v: number) => this.space.fmt(this.space.disp(v));
+    const notes = (this.timeline ?? []).filter((t) => t.note).map((t) => `${this.cursorLabel(t.cursor_s)} ${t.note}`);
+    return this.section(
+      "내 계획",
+      h(
+        "ul",
+        { class: "plain small" },
+        h("li", {}, `큰 흐름 ${VIEW[plan.trend] ?? plan.trend} · 오늘 ${VIEW[plan.today] ?? plan.today} · ${SIDE[plan.side] ?? plan.side} · 판단 봉 ${RES_LABEL[plan.decision_resolution] ?? plan.decision_resolution}`),
+        plan.entries.length ? h("li", {}, `진입 ${plan.entries.map((e) => `${price(e.price)} (${e.weight}%)`).join(", ")}`) : null,
+        plan.stop != null ? h("li", {}, `손절 ${price(plan.stop)}`) : plan.no_stop ? h("li", {}, "손절 없음") : null,
+        plan.targets.length ? h("li", {}, `목표 ${plan.targets.map((e) => `${price(e.price)} (${e.weight}%)`).join(", ")}`) : null,
+        plan.scenario ? h("li", {}, `고른 이유: ${plan.scenario}`) : null,
+        plan.tags?.length ? h("li", { class: "muted" }, `태그 ${plan.tags.join(" · ")}`) : null,
+        ...notes.map((n) => h("li", { class: "muted" }, `메모: ${n}`)),
+      ),
+    );
   }
 
   /**
@@ -715,7 +1053,11 @@ export class SessionScreen {
     const fills = view.session.live?.fills ?? [];
     for (const fill of fills.slice(before)) this.logFill(fill);
     this.refresh();
-    if (fills.length > before) this.checkDone();
+    if (fills.length > before) {
+      const f = fills[fills.length - 1]!;
+      this.record("fill", `체결 ${f.units > 0 ? "매수" : "매도"} ${this.space.fmt(this.space.disp(f.price))} · ${pct(Math.abs(f.units))} (${SOURCE_TEXT[f.source] ?? f.source})`);
+      this.checkDone();
+    }
   }
 
   // ── ⏩ 배속 ────────────────────────────────────────────────────────────
@@ -774,6 +1116,7 @@ export class SessionScreen {
       .slice(this.cycleFrom)
       .reduce((sum, f) => sum + (f.units * sign > 0 ? Math.abs(f.units) : 0), 0);
     if (entered < 0.999) return;
+    if (this.auto) this.record("auto_stop", "빨리 감기 멈춤 · 매매 완료");
     this.auto = false;
     const r = live.realized_r ?? 0;
     let left = 3;
@@ -817,10 +1160,12 @@ export class SessionScreen {
     this.stopAuto();
     const from = (this.cv.bars().at(-1)?.time as number | undefined) ?? null;
     this.pushLog("매매 완료 · 자동 채점");
+    this.record("finish", "매매 완료 · 자동 채점");
     void this.run(async () => {
       this.view = await api<ServerView>("POST", `/sessions/${this.id}/finish`);
       await this.loadChart(from);
       this.refresh();
+      void this.loadTimeline();
     });
   }
 
@@ -861,6 +1206,7 @@ export class SessionScreen {
       try {
         const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
         this.apply(view);
+        this.record(body.kind as ViewKind, this.intentLabel(body));
       } catch (error) {
         restore?.();
         throw error;
@@ -914,6 +1260,7 @@ export class SessionScreen {
   private stopAuto(): void {
     if (!this.auto) return;
     this.auto = false;
+    this.record("auto_stop");
     this.refresh();
   }
 
@@ -923,6 +1270,7 @@ export class SessionScreen {
       return;
     }
     this.auto = true;
+    this.record("auto_start", `빨리 감기 시작 · ${speedKey() === "normal" ? `${prefs().mult || 1}×` : SPEEDS[speedKey()]?.label ?? ""}`);
     this.refresh();
     while (this.auto) {
       // Read every round: the multiplier can change while playing.
@@ -938,6 +1286,7 @@ export class SessionScreen {
           const crypto = this.view.session.problem.market === "crypto";
           const key = crypto && result.stopped_by === "session_end" ? "day_end" : result.stopped_by;
           this.pushLog(STOP_TEXT[key] ?? key);
+          this.record("auto_stop", `빨리 감기 멈춤 · ${STOP_TEXT[key] ?? key}`);
         }
         if (result?.server.at_end && result.stopped_by !== "end") this.pushLog(STOP_TEXT.end ?? "");
         this.refresh();
@@ -954,6 +1303,7 @@ export class SessionScreen {
     savePrefs({ res: { ...prefs().res, [this.view.session.style]: res } });
     await this.run(() => this.loadChart());
     this.refresh();
+    if (this.view.session.phase !== "finished") this.record("res", `봉 단위 → ${RES_LABEL[res] ?? res}`);
   }
 
   private finish(): void {
@@ -965,10 +1315,12 @@ export class SessionScreen {
       if (!ok) return;
     }
     this.stopAuto();
+    this.record("finish");
     void this.run(async () => {
       this.view = await api<ServerView>("POST", `/sessions/${this.id}/finish`);
       await this.loadChart();
       this.refresh();
+      void this.loadTimeline();
     });
   }
 
@@ -1010,6 +1362,11 @@ export class SessionScreen {
   }
 
   private drop(line: Line, price: number, origin: number): void {
+    if (this.review) {
+      this.cv.restore(line.id, origin);
+      toast("매매 다시 보기 중에는 주문을 바꿀 수 없습니다", "info");
+      return;
+    }
     if (line.plan && this.draft) {
       this.setDraft(moveDraft(this.draft, line.id, price));
       return;
@@ -1044,6 +1401,7 @@ export class SessionScreen {
         const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
         this.pendingMove = null;
         this.apply(view);
+        this.record(body.kind as ViewKind, this.intentLabel(body));
         const at = view.session.cursor_s;
         if (at !== shown) {
           const filled = (view.session.live?.fills.length ?? 0) > before;
@@ -1085,6 +1443,7 @@ export class SessionScreen {
       this.draft = null;
       this.pushLog("계획 잠금");
       this.apply(view);
+      this.record("plan_lock");
     });
   }
 
@@ -1203,7 +1562,7 @@ export class SessionScreen {
       this.header,
       h("button", { type: "button", class: "back", "aria-label": "처음 화면", onclick: () => this.goHome() }, "‹"),
       h("div", { class: "title" }, h("b", {}, title), h("span", { class: "meta" }, meta)),
-      h("span", { class: "cursor", title: "지금 시각" }, this.cursorLabel(s.cursor_s)),
+      h("span", { class: `cursor${this.reviewItem ? " review" : ""}`, title: "지금 시각" }, this.reviewItem ? `복기 ${this.cursorLabel(this.reviewItem.cursor_s)}` : this.cursorLabel(s.cursor_s)),
       pill("⚙", "지표 켜고 끄기", () => this.openPop("ind")),
       pill("✎", "그리기: 피보나치·평행 채널", () => this.openPop("draw"), this.draw?.placing),
       pill("⤢", "전체 화면", () => this.toggleFull()),
@@ -1644,6 +2003,8 @@ export class SessionScreen {
             ),
           )
         : null,
+      this.renderMyPlan(),
+      this.renderTimeline(),
       score?.warnings.length ? this.section("알림", h("ul", { class: "plain small" }, ...score.warnings.map((w) => h("li", {}, w)))) : null,
       h(
         "div",

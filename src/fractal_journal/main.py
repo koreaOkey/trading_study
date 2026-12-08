@@ -1,8 +1,9 @@
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -48,6 +49,7 @@ from fractal_journal.minute_store import MinuteStore
 from fractal_journal.mobile_bank import CRYPTO_SYMBOLS, MobileBank
 from fractal_journal.practice_bank import BankUnavailableError, FileProblemBank
 from fractal_journal.practice_models import (
+    LUCK_MIN_SESSIONS,
     BankSummary,
     BarsUpload,
     IntegrityEventCreate,
@@ -80,6 +82,15 @@ from fractal_journal.schemas import (
 )
 from fractal_journal.scoring import ScoreResult, score_capture
 from fractal_journal.security import require_token
+from fractal_journal.server_records import (
+    RecordDetail,
+    RecordFilter,
+    RecordRow,
+    RecordService,
+    RecordStats,
+    ViewCreate,
+    ViewRecord,
+)
 from fractal_journal.server_replay import (
     CHART_RESOLUTIONS,
     ChartBars,
@@ -898,7 +909,67 @@ class ServerSessionSummary(BaseModel):
     cursor_s: int | None
 
 
-def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
+def _register_record_routes(
+    app: FastAPI, services: AppServices, store: FilePracticeStore
+) -> None:
+    """기록 tab + 매매 다시 보기 (docs/mobile-replay.md §9.12) — added paths only."""
+    records = RecordService(store)
+    read = Depends(_check_auth(services))
+    write = Depends(_check_write_auth(services))
+    def record_filter(  # noqa: PLR0913
+        market: str | None = None,
+        style: str | None = None,
+        feed: str | None = None,
+        since: date | None = None,
+        until: date | None = None,
+        result: Literal["win", "loss", "none"] | None = None,
+    ) -> RecordFilter:
+        return RecordFilter(market, style, feed, since, until, result)
+
+    @app.get("/api/practice/server/records")
+    def record_rows(
+        _: Annotated[None, read], flt: Annotated[RecordFilter, Depends(record_filter)]
+    ) -> list[RecordRow]:
+        return records.rows(flt)
+
+    @app.get("/api/practice/server/records/stats")
+    def record_stats(
+        _: Annotated[None, read], flt: Annotated[RecordFilter, Depends(record_filter)]
+    ) -> RecordStats:
+        return records.stats(LUCK_MIN_SESSIONS, flt)
+
+    @app.get("/api/practice/server/records/{session_id}")
+    def record_detail(session_id: str, _: Annotated[None, read]) -> RecordDetail:
+        return records.detail(session_id)
+
+    @app.get("/api/practice/server/sessions/{session_id}/views")
+    def server_views(session_id: str, _: Annotated[None, read]) -> list[ViewRecord]:
+        return records.views(session_id)
+
+    @app.post("/api/practice/server/sessions/{session_id}/views")
+    def server_add_view(
+        session_id: str, payload: ViewCreate, _: Annotated[None, write]
+    ) -> ViewRecord:
+        try:
+            return records.add_view(session_id, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/practice/server/sessions/{session_id}/views/{seq}/thumb")
+    def server_view_thumb(
+        session_id: str, seq: int, _: Annotated[None, read]
+    ) -> Response:
+        path = records.thumb_path(session_id, seq)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="no_thumb")
+        return Response(
+            path.read_bytes(),
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+
+
+def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:  # noqa: C901
     """Mobile server replay (docs/mobile-replay.md) — added paths only."""
     replay = services.server_replay
     if replay is None:
@@ -972,8 +1043,11 @@ def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
         _: Annotated[None, read],
         res: str = "5",
         since: int | None = None,
+        until: int | None = None,
     ) -> ChartBars:
-        return replay.chart(replay.get(session_id), res, since=since)
+        return replay.chart(replay.get(session_id), res, since=since, until=until)
+
+    _register_record_routes(app, services, replay.store)
 
     @app.get("/api/practice/server/sessions/{session_id}/drawings")
     def server_drawings(session_id: str, _: Annotated[None, read]) -> DrawingsDoc:
