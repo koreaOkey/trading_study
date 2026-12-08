@@ -133,3 +133,27 @@ FluidTrades SMC Lite(`fluidtrades_smc_lite.pine`, MPL-2.0, 원작자 표기 유�
 3. **모바일 화면**: 단타 → 스윙 → 코인. 끌기 주문·빨리 감기·가림 옵션.
 4. **지표**: §6.1 + 맞춤 검사 테스트.
 5. **배포 승인 요청**: 접속 방식·포트·서비스 파일 초안과 함께.
+
+---
+
+## 9. 진행 기록 (spark 작업 중 갱신)
+
+### 9.1 1단계 · 데이터·출제 (2026-12-08)
+
+**봉 저장소** `src/fractal_journal/minute_store.py` (백엔드는 numpy/pandas 없이 표준 라이브러리만)
+- 위치 `~/.cache/tradingview-fractal-replay-journal/minute_store/` (`TRFJ_MOBILE_STORE_DIR`). `<feed>/<종목>/<YYYY-MM>.bin` 월별 열 묶음(시각 int64 + 시고저종량 float64), 봉 시각 = 봉 **시작**(UTC 초), 정규장만.
+- 토스 변환(`ensure_toss`, 종목별 처음 쓸 때 1.5초): 1분 당김 → 정규장(국장 09:00~15:30, 미장 09:30~15:59 시작 봉) → 거래량 0 빈 봉 버림 → 국장 15:20~15:30(동시호가)은 15:30 봉 하나로 합침(TradingView KRX와 같은 모양). `meta.json`에 원본 mtime·크기와 날짜별 덮임(빈 봉 포함 행 수·처음/끝 분)을 적고, 덮임 50% 이상 + 장 시작·끝 15분 안에 행이 있는 날만 "1분봉 있는 날"로 센다.
+- 코인: `scripts/fetch_crypto_1m.py` (바이낸스 data.binance.vision 월별 zip + 이번 달 일별 zip, 2025년부터 µs 시각 처리). BTC·ETH 2017-08-17~, SOL 2020-08-11~ 2026-12-07까지 받음. 같은 폴더 `daily/<pair>/all.bin`에 UTC 일봉도 씀.
+- `scripts/build_mobile_data.py`: Yahoo 일봉(`practice_daily_long.parquet`) → `daily/<yahoo sym>/all.bin`, 시장 달력 `calendar.json`(그 시장 종목 25% 이상 거래한 날), `themes.json`(themes.yaml 사본 + TradingView 심볼). `--convert-toss`로 테마 구성종목 토스 1분봉을 미리 변환(784종목 약 9분). **토스 캐시가 매일 늘어나므로 주기 실행이 필요**(cron은 승인 필요, 그 전엔 출제 때 종목별로 6시간 넘게 지난 변환이면 다시 변환).
+
+**그날 기준 대장주** `src/fractal_journal/theme_leaders.py`
+- theme_tactical.py의 대장주 식을 그대로 옮김(베타 = cov(ddof 1)/var(ddof 0), 베타 둘째 자리·거래대금 0.1 단위 반올림 뒤 pandas `rank(pct=True)` 평균 순위, 점수 둘째 자리, 동점은 구성 순서). D0 **전날까지** 120일 수익률 중 60개 이상인 구성종목, 3개 미만이면 없음.
+- 오늘 값 맞춤(12/8, theme_tactical.json as_of 12/7): 국장 38테마 중 **1위 같음 32 · 상위 3 같음 27**, 미장 42테마 중 **1위 39 · 상위 3 38**. 베타는 전부 소수 둘째 자리까지 같고, 차이는 거래대금(Yahoo는 KRX 거래량만, theme_tactical 원천은 넥스트레이드 포함으로 추정 — 2025-03 이전 날짜엔 차이가 없을 것)과 미장 Yahoo 일봉이 12/4까지인 것.
+- 문제에 `leader`(테마·순위·점수·베타·거래대금·그날 1~3위 이름·`basis`)를 남긴다. `basis`에 "테마 구성은 2026-09-24 시총 기준이라 과거엔 look-ahead" 명시.
+
+**출제** `src/fractal_journal/mobile_bank.py`
+- 무작위(기본): 시장 → 1분봉이 있는 거래일 무작위 → 테마 무작위 → 그날 기준 1위(1분봉 없으면 2·3위) → 그래도 없으면 다른 테마. D0~D2가 시장 달력에서 연속이고 비정규 장(국장 10시 개장일·미장 조기 폐장)이 없어야 함.
+- 큰 움직임 날: 기존 단타 모음 중 1분봉이 있는 문제(국장·미장). 코인은 1분봉으로 만든 UTC 일봉에서 2.0×ATR20인 날.
+- 코인: BTC·ETH·SOL 무작위, 하루 = UTC 00:00~24:00, 창 3개 = 72시간.
+- 문제 id는 TradingView 모음과 같은 규칙(`kr-005930-2024-08-05`, `crypto-BTCUSDT-…`)이라 맥북에서 푼 날은 폰에서 다시 안 나옴. 스윙 무작위는 `sw-<시장>-<코드>-<날짜>`.
+- 숨김 값(ATR20 비율, 하루 범위, 날 유형)은 Yahoo 일봉(코인은 1분봉 일봉)으로, D1·D2 요약은 1분봉에서 만든다(`followups`). `price_source`: `toss_1m` / `binance_spot_1m` / 스윙에서 1분봉이 D0~D90을 못 덮으면 `yahoo_1d`.

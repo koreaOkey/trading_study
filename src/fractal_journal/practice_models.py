@@ -31,8 +31,12 @@ ALLOW_WATCH_PLAN = True
 WEIGHT_TOLERANCE = 0.5
 MAX_POSITION_UNITS = 2.0
 
-Market = Literal["kr", "us"]
+Market = Literal["kr", "us", "crypto"]
 MarketChoice = Literal["any", "kr", "us"]
+# Server-replay (mobile) issuing also offers crypto (BTC·ETH·SOL).
+MobileMarketChoice = Literal["any", "kr", "us", "crypto"]
+IssueMode = Literal["random", "big_move", "setup"]
+Feed = Literal["tradingview", "server"]
 
 
 class DayType(StrEnum):
@@ -86,6 +90,8 @@ class PracticeSetup(StrEnum):
     BREAKOUT = "breakout"
     PULLBACK = "pullback"
     RSI2 = "rsi2"
+    # Server replay random mode: a random day, no setup condition.
+    NONE = "none"
 
 
 SetupChoice = Literal["any", "breakout", "pullback", "rsi2"]
@@ -237,6 +243,14 @@ SETUP_META: dict[PracticeSetup, SetupMeta] = {
         recommend_trend_exit=False,
         reference_rule="D0 종가 매수 · 손절 없음 · 종가가 5일선 위면 청산 (최대 90일)",
     ),
+    PracticeSetup.NONE: SetupMeta(
+        label="무작위 시점",
+        backtest="셋업 없음 — 테마 대장주의 무작위 날짜",
+        no_edge=False,
+        default_horizon=10,
+        recommend_trend_exit=False,
+        reference_rule="D0 종가 매수 · 1ATR 손절 · 10거래일 보유",
+    ),
 }
 LUCK_MIN_SESSIONS = 30
 
@@ -271,6 +285,21 @@ class DailySummary(BaseModel):
     close: float = Field(gt=0)
 
 
+class LeaderInfo(BaseModel):
+    """Theme leader the problem was issued from (as of the day before D0)."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    theme_key: str
+    theme_label: str
+    rank: int = Field(ge=1)
+    score: float | None = None
+    beta60: float | None = None
+    val60: float | None = None
+    top: tuple[str, ...] = ()  # names of ranks 1..3 that day
+    basis: str = ""
+
+
 class PracticeProblem(BaseModel):
     """One bank entry: D0 = big intraday move vs ATR20, plus D1·D2 windows."""
 
@@ -294,6 +323,12 @@ class PracticeProblem(BaseModel):
     daily_open: float = Field(gt=0)
     followups: tuple[DailySummary, ...] = Field(default=(), max_length=259)
     swing: "SwingDetail | None" = None
+    # Server replay (mobile, docs/mobile-replay.md): how it was issued and
+    # where the bars come from. None for bank problems played on TradingView.
+    issue_mode: IssueMode | None = None
+    leader: LeaderInfo | None = None
+    price_source: str | None = None  # toss_1m / binance_spot_1m
+    feed_symbol: str | None = None  # Toss code / Binance pair
 
 
 class SwingDetail(BaseModel):
@@ -449,7 +484,16 @@ class TradePlan(BaseModel):
     locked_at_utc: datetime
 
 
-IntentKind = Literal["buy", "sell", "cancel", "move_stop"]
+IntentKind = Literal[
+    "buy",
+    "sell",
+    "cancel",
+    "move_stop",
+    # Server replay (mobile) only: drag a pending order line / long-press a
+    # new limit line. Both count as plan deviations (docs/mobile-replay.md).
+    "move_order",
+    "place_limit",
+]
 
 
 class IntentCreate(BaseModel):
@@ -460,6 +504,9 @@ class IntentCreate(BaseModel):
     fraction: float | None = Field(default=None, gt=0, le=MAX_POSITION_UNITS)
     order_id: str | None = Field(default=None, max_length=16)
     stop: float | None = Field(default=None, gt=0)
+    # move_order / place_limit: the limit price; place_limit: buy or sell.
+    price: float | None = Field(default=None, gt=0)
+    side: Literal["buy", "sell"] | None = None
     tags: tuple[str, ...] = Field(default=(), max_length=12)
     note: str = Field(default="", max_length=300)
     replay: ReplaySnapshot
@@ -473,6 +520,8 @@ class Intent(BaseModel):
     fraction: float | None = None
     order_id: str | None = None
     stop: float | None = None
+    price: float | None = None
+    side: Literal["buy", "sell"] | None = None
     tags: tuple[str, ...] = ()
     note: str = ""
     replay_time_s: int
@@ -524,6 +573,7 @@ class IntegrityEvent(BaseModel):
 # ── simulation view ────────────────────────────────────────────────────
 FillSource = Literal[
     "plan_entry",
+    "limit",  # server replay: user's own limit line (place_limit)
     "target",
     "stop",
     "manual",
@@ -640,6 +690,9 @@ class ExecutionScore(BaseModel):
     overnight: bool
     adherent: bool
     traded: bool
+    # Server replay: dragged plan orders / new limit lines (deviations).
+    order_moves: int = 0
+    new_limits: int = 0
 
 
 class LuckScore(BaseModel):
@@ -690,6 +743,16 @@ class SessionScore(BaseModel):
     scored_at_utc: datetime
 
 
+class ServerOptions(BaseModel):
+    """Server-replay (mobile) display options, recorded for statistics."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    mask_symbol: bool = False
+    mask_date: bool = False
+    mask_price: bool = False  # crypto default on: D0 open = 100
+
+
 class PracticeSession(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
@@ -714,6 +777,11 @@ class PracticeSession(BaseModel):
     integrity: tuple[IntegrityEvent, ...] = ()
     score: SessionScore | None = None
     finished_at_utc: datetime | None = None
+    # "server" = mobile server replay: the server holds the bars and the
+    # cursor (bars with start < cursor_s are public). docs/mobile-replay.md.
+    feed: Feed = "tradingview"
+    cursor_s: int | None = None
+    server_options: ServerOptions | None = None
 
     @property
     def skipped(self) -> bool:
@@ -753,6 +821,13 @@ class PracticeSessionView(BaseModel):
     skipped: bool
     score: SessionScore | None
     day_type: DayType | None
+    feed: Feed = "tradingview"
+    cursor_s: int | None = None
+    server_options: ServerOptions | None = None
+    # Server replay: issue mode, theme leader, price source (public).
+    issue_mode: IssueMode | None = None
+    leader: LeaderInfo | None = None
+    price_source: str | None = None
 
 
 class GroupStats(BaseModel):

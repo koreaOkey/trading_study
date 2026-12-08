@@ -15,7 +15,7 @@ import random
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
@@ -114,6 +114,9 @@ class Candidate:
 
 def session_bounds(market: Market, day: date) -> tuple[datetime, datetime]:
     """Regular-session open/close in UTC (DST handled by zoneinfo)."""
+    if market == "crypto":  # server replay: the UTC day
+        opening = datetime.combine(day, time(0, 0), tzinfo=UTC)
+        return opening, opening + timedelta(seconds=86_399)
     if market == "kr":
         opening = datetime.combine(day, time(9, 0), tzinfo=SEOUL)
         closing = datetime.combine(day, time(15, 30), tzinfo=SEOUL)

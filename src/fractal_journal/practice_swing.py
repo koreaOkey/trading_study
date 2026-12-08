@@ -70,7 +70,11 @@ HISTORY_KEEP = 80
 INTRADAY_LAST_BAR_SLACK_S = 3600
 BUCKETS: tuple[Literal["loss", "flat", "win"], ...] = ("loss", "flat", "win")
 SETUP_RESOLUTIONS_DAILY_ONLY = ("D",)
-_TZ = {"kr": ZoneInfo("Asia/Seoul"), "us": ZoneInfo("America/New_York")}
+_TZ = {
+    "kr": ZoneInfo("Asia/Seoul"),
+    "us": ZoneInfo("America/New_York"),
+    "crypto": ZoneInfo("UTC"),
+}
 
 BarRow = tuple[int, float, float, float, float, float | None]
 
@@ -493,6 +497,7 @@ REFERENCE_HORIZON = {
     PracticeSetup.BREAKOUT: 20,
     PracticeSetup.PULLBACK: 10,
     PracticeSetup.RSI2: SWING_HORIZON_CAP,
+    PracticeSetup.NONE: 10,
 }
 
 
@@ -544,6 +549,11 @@ def default_stops(
         )
     if setup is PracticeSetup.PULLBACK:
         return (StopChoice(key="atr1", label="1ATR", ratio=round(1 - atr_ratio, 6)),)
+    if setup is PracticeSetup.NONE:
+        return (
+            StopChoice(key="atr1", label="1ATR", ratio=round(1 - atr_ratio, 6)),
+            StopChoice(key="atr2", label="2ATR", ratio=round(1 - 2 * atr_ratio, 6)),
+        )
     return (
         StopChoice(key="none", label="손절 없음 (1R=2ATR)", ratio=None),
         StopChoice(key="atr2", label="2ATR", ratio=round(1 - 2 * atr_ratio, 6)),
