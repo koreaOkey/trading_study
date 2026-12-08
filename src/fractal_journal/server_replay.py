@@ -183,6 +183,9 @@ class ServerInfo(BaseModel):
     # (D0 is visible at the start), the close before D0 for scalp (the D0
     # open itself would leak the opening gap before it is revealed).
     ref_price: float | None = None
+    # Orders act at a revealed decision bar's close: false right after locking,
+    # until the first bar is out (the app then asks for 한 봉 ▶ first).
+    orders_open: bool = True
 
 
 class VolumeProfile(BaseModel):
@@ -690,6 +693,8 @@ class ServerReplay:
             and session.cursor_s >= last,
             atr_price=self._atr_price(session),
             ref_price=self._ref_price(session),
+            orders_open=session.phase is SessionPhase.TRADING
+            and self._decision_bar(session) is not None,
         )
 
     def view(self, session: PracticeSession) -> ServerView:

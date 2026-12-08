@@ -37,6 +37,7 @@ export function draftLines(draft: Draft): Line[] {
     exit: false,
     removable: draft.entries.length > 1,
     plan: true,
+    n: i + 1,
   }));
   draft.targets.forEach((price, i) =>
     lines.push({
@@ -47,6 +48,7 @@ export function draftLines(draft: Draft): Line[] {
       exit: true,
       removable: true,
       plan: true,
+      n: i + 1,
     }),
   );
   if (draft.stop != null && !draft.noStop) {

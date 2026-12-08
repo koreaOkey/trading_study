@@ -178,9 +178,11 @@ def test_step_until_fill_stops_on_the_fill_bar(replay: ServerReplay) -> None:
 
 def test_drag_intents_and_finish_score(replay: ServerReplay) -> None:
     sid = _lock(replay, entries=(PlanLevel(price=90.5, weight=100),), stop=89.0)
+    assert not replay.view(replay.get(sid)).server.orders_open
     with pytest.raises(PracticeError):  # no bar revealed yet
         replay.add_intent(sid, ServerIntentCreate(kind="buy", fraction=0.25))
     replay.step(sid, StepRequest(n=1))
+    assert replay.view(replay.get(sid)).server.orders_open
     # drag the planned buy line above the price → fills now (cancel + buy)
     session = replay.add_intent(
         sid, ServerIntentCreate(kind="move_order", order_id="E1", price=150.0)

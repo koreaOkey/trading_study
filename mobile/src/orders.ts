@@ -14,6 +14,7 @@ export interface Line {
   exit: boolean; // closes a position (target / opposite-side limit)
   removable: boolean;
   plan?: boolean; // plan-phase draft line (move only, no fills)
+  n?: number; // plan line number (진입 1, 목표 2)
 }
 
 export function pct(fraction: number): string {
@@ -22,11 +23,16 @@ export function pct(fraction: number): string {
 
 export function lineLabel(line: Line, space: PriceSpace, holding: number): string {
   const price = space.fmt(line.price);
+  if (line.plan) {
+    // Plan lines read differently from live orders: nothing fills until locked.
+    if (line.kind === "stop") return `계획 손절 · ${price}`;
+    const role = line.exit ? "목표" : "진입";
+    return `계획 ${role} ${line.n ?? 1} · ${pct(line.fraction)} · ${price}`;
+  }
   if (line.kind === "stop") return `손절 · ${price}`;
   const name = line.kind === "buy" ? "매수" : "매도";
-  const role = line.plan ? (line.exit ? "목표 " : "진입 ") : "";
-  const none = !line.plan && line.exit && holding <= 0 ? " (보유 없음)" : "";
-  return `${role}${name} ${pct(line.fraction)} · ${price}${none}`;
+  const none = line.exit && holding <= 0 ? " (보유 없음)" : "";
+  return `${name} ${pct(line.fraction)} · ${price}${none}`;
 }
 
 /** Lines for the trading phase from the server's live state. */
@@ -96,6 +102,8 @@ export function describeDrag(
     long: boolean;
     origin: number;
     riskBase: number | null;
+    /** The bar the cursor sits on (already finished), display prices. */
+    bar?: { high: number; low: number } | null;
   },
 ): DragText {
   const { space, current, holding, long } = opts;
@@ -117,10 +125,32 @@ export function describeDrag(
   if (outcome === "nohold") {
     return { outcome, price, text: `보유가 없어 ${name}할 게 없습니다` };
   }
-  const kind = line.plan ? (line.exit ? "목표" : "진입") : "지정가";
-  return {
-    outcome,
-    price,
-    text: `${kind} ${name} ${space.fmt(price)} · ${space.distance(price, current)}`,
-  };
+  const where = `${space.fmt(price)} · ${space.distance(price, current)}`;
+  if (line.plan) {
+    const role = line.exit ? "목표" : "진입";
+    if (line.exit) return { outcome, price, text: `계획 ${role} ${where} · 잠근 뒤 닿으면 체결` };
+    // Entry: a buy at/above the price (sell at/below) fills at the next open once locked.
+    const now = line.kind === "buy" ? price >= current : price <= current;
+    return {
+      outcome,
+      price,
+      text: now
+        ? `계획 ${role} ${where} · 잠그면 시가에 바로 체결`
+        : `계획 ${role} ${where} · 잠근 뒤 다음 봉이 닿으면 체결`,
+    };
+  }
+  // A limit inside the bar that just finished does not fill on that bar: buying
+  // its low after the fact would be hindsight. It waits for the next bar.
+  const bar = opts.bar;
+  const inBar =
+    bar != null && (line.kind === "buy" ? price >= bar.low : price <= bar.high);
+  if (inBar) {
+    const fix = line.kind === "buy" ? "지금 사려면 현재가 위로" : "지금 팔려면 현재가 아래로";
+    return {
+      outcome,
+      price,
+      text: `지정가 ${name} ${space.fmt(price)} · 이 봉은 이미 끝난 봉 · 다음 봉이 닿으면 체결, ${fix}`,
+    };
+  }
+  return { outcome, price, text: `지정가 ${name} ${where}` };
 }

@@ -86,9 +86,12 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .sess {
   height: 100dvh; display: grid;
   grid-template-rows: auto minmax(240px, 1fr) minmax(0, 44dvh);
+  grid-template-columns: minmax(0, 1fr); /* long theme names must not widen the page */
   grid-template-areas: "top" "stage" "panel";
   padding-top: env(safe-area-inset-top);
 }
+.top > * { min-width: 0; }
+.top .cursor { flex: none; }
 .top { grid-area: top; padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .top-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .back { min-width: var(--tap); min-height: 36px; border: 0; background: none; font-size: 26px; line-height: 1; cursor: pointer; }
@@ -116,13 +119,23 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 }
 
 /* chart + drag layer (docs/mobile-ref/plan_page.html demo) */
-.chart { position: absolute; inset: 0; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.chart { position: absolute; inset: 0; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; touch-action: none; }
+.planbar { position: absolute; z-index: 4; top: 4px; left: 4px; right: 60px; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+  pointer-events: none; padding: 3px 4px 3px 8px; border-radius: 8px; white-space: nowrap; overflow: hidden; background: color-mix(in srgb, var(--warn) 22%, var(--screen)); border: 1px solid var(--warn); font-size: 13px; }
+.planbar b { color: var(--warn); }
+.planbar .btn.dim { opacity: .65; }
+.planbar > span { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.planbar .btn { pointer-events: auto; flex: none; min-height: 32px; padding: 0 10px; font-size: 13px; margin-left: auto; }
+@media (max-width: 459px) { .planbar .long { display: none; } }
+.charttools { position: absolute; z-index: 4; left: 52px; bottom: 34px; display: flex; gap: 6px; }
+.charttools button { min-height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--ink); font-size: 12px; touch-action: manipulation; cursor: pointer; }
 .future { position: absolute; top: 0; z-index: 2; pointer-events: none; opacity: .75;
   background: repeating-linear-gradient(45deg, var(--hatch-bg) 0 5px, var(--hatch) 5px 7px); display: grid; place-items: start center; }
 .future.narrow span { display: none; }
 .future span { margin-top: 8px; font-size: 11px; color: var(--muted); background: var(--screen); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
 .layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
-.handle { position: absolute; left: 0; height: 32px; transform: translateY(-50%); pointer-events: auto; touch-action: none; cursor: ns-resize; display: flex; align-items: center; justify-content: flex-end; }
+.handle { position: absolute; left: 0; height: 24px; transform: translateY(-50%); pointer-events: auto; touch-action: none; cursor: ns-resize; display: flex; align-items: center; justify-content: flex-end; }
 .handle .chip { margin-right: 6px; display: inline-flex; align-items: center; gap: 6px; font-family: var(--f-mono); font-size: 12px; padding: 4px 4px 4px 8px; border-radius: 6px; color: #fff; white-space: nowrap; }
 .handle.stop .chip { padding-right: 8px; color: #1b1405; }
 .handle.buy .chip { background: var(--up); }

@@ -145,13 +145,25 @@ export class SessionScreen {
     const bubble = h("div", { class: "bubble", hidden: true });
     box.append(future, layer, bubble);
     this.menu = h("div", { class: "menu", hidden: true, role: "menu" });
+    this.planbar = h("div", { class: "planbar", hidden: true });
+    this.tools = h(
+      "div",
+      { class: "charttools" },
+      h("button", { type: "button", title: "가격·시간 배율을 처음대로", onclick: () => this.cv.fit() }, "자동 맞춤"),
+      h("button", { type: "button", title: "가장 최근 봉으로 이동", onclick: () => this.cv.latest() }, "최근 봉으로 ⇥"),
+    );
     this.header = h("header", { class: "top" });
     this.panel = h("aside", { class: "panel" });
     put(this.root, 
-      h("div", { class: "sess" }, this.header, h("div", { class: "stage" }, box, this.menu), this.panel),
+      h("div", { class: "sess" }, this.header, h("div", { class: "stage" }, box, this.planbar, this.tools, this.menu), this.panel),
     );
     this.cv = new ChartView(box, layer, bubble, future, {
-      describe: (line, raw, origin) => describeDrag(line, raw, this.dragContext(origin)),
+      describe: (line, raw, origin) => {
+        if (!line.plan && !this.ordersOpen()) {
+          return { outcome: "nohold", price: origin, text: "첫 봉을 넘긴 뒤 주문을 옮길 수 있습니다 · 한 봉 ▶" };
+        }
+        return describeDrag(line, raw, this.dragContext(origin));
+      },
       label: (line) => lineLabel(line, this.space, this.holding()),
       onDrop: (line, drop, origin) => this.drop(line, drop.price, origin),
       onCancel: (line) => this.cancelLine(line),
@@ -219,6 +231,7 @@ export class SessionScreen {
       long: this.long(),
       origin,
       riskBase,
+      bar: this.cv.lastBar(),
     };
   }
 
@@ -564,6 +577,7 @@ export class SessionScreen {
     const problem = draftProblem(draft);
     if (problem) {
       toast(problem);
+      this.panel.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
     const payload = draftPayload(draft, this.space, this.view.session.preset.trend_cap_days);
@@ -623,8 +637,53 @@ export class SessionScreen {
   }
 
   // ── render ───────────────────────────────────────────────────────────────
+  private planbar!: HTMLElement;
+  private tools!: HTMLElement;
+
+  /** Orders act at a revealed bar's close: closed right after locking until 한 봉 ▶. */
+  private ordersOpen(): boolean {
+    const s = this.view.session;
+    if (s.phase !== "trading") return false;
+    if (this.view.server.orders_open != null) return this.view.server.orders_open;
+    const first = s.problem.windows[0];
+    return !first || (s.cursor_s ?? 0) > Date.parse(first.open_utc) / 1000;
+  }
+
+  /** Plan phase: say plainly that nothing fills yet, with the lock button on the chart. */
+  private renderPlanBar(): void {
+    const s = this.view.session;
+    if (s.phase === "trading" && !this.ordersOpen()) {
+      this.planbar.hidden = false;
+      put(
+        this.planbar,
+        h("span", {}, h("b", {}, "매매 시작"), " · 첫 봉을 넘겨야 주문", h("span", { class: "long" }, "을 옮길 수 있습니다")),
+        h("button", { type: "button", class: "btn pri", onclick: () => this.stepOne() }, "한 봉 ▶"),
+      );
+      return;
+    }
+    const issued = s.phase === "issued" && !!this.draft;
+    this.planbar.hidden = !issued;
+    if (!issued || !this.draft) return;
+    const problem = draftProblem(this.draft);
+    put(
+      this.planbar,
+      h("span", {}, h("b", {}, "계획 중"), " · ", h("span", { class: "long" }, "아직 시작 전, "), "체결 없음"),
+      h(
+        "button",
+        {
+          type: "button",
+          class: `btn pri${problem ? " dim" : ""}`,
+          title: problem ?? "",
+          onclick: () => this.lockPlan(),
+        },
+        "계획 잠금 → 매매 시작",
+      ),
+    );
+  }
+
   private refresh(): void {
     this.drawState();
+    this.renderPlanBar();
     this.renderHeader();
     const s = this.view.session;
     if (s.phase === "issued") this.renderPlan();
@@ -841,7 +900,7 @@ export class SessionScreen {
         ),
         h("p", { class: "muted small" }, `선을 끌어 가격을 옮기고, 차트를 길게 눌러 그 가격에 선을 더합니다. ATR ${this.space.fmt(atr)}`),
       ),
-      h("div", { class: "sticky" }, problem ? h("p", { class: "warn small" }, problem) : null, h("button", { type: "button", class: "btn pri wide", disabled: !!problem, onclick: () => this.lockPlan() }, "계획 잠그기")),
+      h("div", { class: "sticky" }, problem ? h("p", { class: "warn small" }, problem) : null, h("button", { type: "button", class: "btn pri wide", disabled: !!problem, onclick: () => this.lockPlan() }, "계획 잠금 → 매매 시작")),
     );
   }
 

@@ -57,6 +57,12 @@ export const css = (name: string): string =>
 const LONG_PRESS_MS = 480;
 const CHIP_HEIGHT = 30;
 const LONG_PRESS_SLOP = 10;
+const DOUBLE_TAP_MS = 320;
+const DEFAULT_SPACING = 6;
+// TradingView mobile: one finger pans both ways (the chart area never scrolls
+// the page), pinch zooms time, dragging an axis rescales it, double tap resets.
+const SCROLL = { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true };
+const SCALE = { mouseWheel: true, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true };
 
 export class ChartView {
   readonly chart: IChartApi;
@@ -69,6 +75,13 @@ export class ChartView {
   private showFuture = true;
   private press: { x: number; y: number; timer: number } | null = null;
   private frameId = 0;
+  /** Touch drag on the price axis (Lightweight Charts only scales it with a mouse). */
+  private axisDrag: { pointer: number; y: number; from: number; to: number } | null = null;
+  private lastTap: { t: number; x: number; y: number; zone: string } | null = null;
+  /** One-finger pan while the price axis is on autoscale (Lightweight Charts only
+   * pans prices vertically once autoscale is off, so the first vertical drag turns it off). */
+  private pan: { pointer: number; x: number; y: number; from: number; to: number; on: boolean } | null = null;
+  private readonly touches = new Set<number>();
   /** Called after bars change (indicators hook in here). */
   onData: ((data: CandlestickData<Time>[]) => void) | null = null;
 
@@ -101,7 +114,8 @@ export class ChartView {
         rightOffset: 8,
       },
       crosshair: { mode: CrosshairMode.Normal },
-      handleScroll: { vertTouchDrag: false },
+      handleScroll: SCROLL,
+      handleScale: SCALE,
     });
     this.candles = this.chart.addSeries(CandlestickSeries, {
       upColor: css("--up"),
@@ -113,10 +127,18 @@ export class ChartView {
         this.autoscale(original),
     });
     this.markers = createSeriesMarkers(this.candles, []);
+    (window as unknown as { __trfjChart?: IChartApi }).__trfjChart = this.chart; // e2e tests
     box.addEventListener("pointerdown", (e) => this.pressStart(e));
     box.addEventListener("pointermove", (e) => this.pressMove(e));
-    box.addEventListener("pointerup", () => this.pressEnd());
+    box.addEventListener("pointerup", (e) => {
+      this.pressEnd();
+      this.tapEnd(e);
+    });
     box.addEventListener("pointercancel", () => this.pressEnd());
+    box.addEventListener("pointerdown", (e) => this.axisStart(e), true);
+    box.addEventListener("pointermove", (e) => this.axisMove(e), true);
+    box.addEventListener("pointerup", (e) => this.axisEnd(e), true);
+    box.addEventListener("pointercancel", (e) => this.axisEnd(e), true);
     box.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       this.fireLongPress(e.clientX, e.clientY);
@@ -190,6 +212,11 @@ export class ChartView {
 
   bars(): CandlestickData<Time>[] {
     return this.data;
+  }
+
+  lastBar(): { high: number; low: number } | null {
+    const bar = this.data[this.data.length - 1];
+    return bar ? { high: bar.high, low: bar.low } : null;
   }
 
   current(): number | null {
@@ -351,10 +378,7 @@ export class ChartView {
     this.drag = null;
     drag.handle.el.classList.remove("on");
     this.bubble.hidden = true;
-    this.chart.applyOptions({
-      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: true,
-    });
+    this.chart.applyOptions({ handleScroll: SCROLL, handleScale: SCALE });
     const last = drag.last;
     if (cancelled || !last || last.outcome === "nohold" || last.price === drag.origin) {
       drag.handle.line = { ...drag.handle.line, price: drag.origin };
@@ -372,6 +396,124 @@ export class ChartView {
     handle.line = { ...handle.line, price };
     handle.pl.applyOptions({ price });
     this.relabel();
+  }
+
+  /** Which part of the chart a point is on: price axis, time axis or plot. */
+  private zone(clientX: number, clientY: number): "price" | "time" | "plot" | "lower" {
+    const rect = this.box.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let axis = 56;
+    let timeAxis = 28;
+    try {
+      axis = this.chart.priceScale("right").width();
+      timeAxis = this.chart.timeScale().height();
+    } catch {
+      // not laid out yet
+    }
+    if (y > rect.height - timeAxis) return "time";
+    const pane = this.chart.panes()[0]?.getHeight() ?? rect.height;
+    if (y > pane) return "lower";
+    return x > rect.width - axis ? "price" : "plot";
+  }
+
+  private axisStart(e: PointerEvent): void {
+    if (e.pointerType === "mouse") return;
+    this.touches.add(e.pointerId);
+    if (this.touches.size > 1) {
+      this.pan = null; // pinch
+      return;
+    }
+    if (this.drag || this.axisDrag) return;
+    if ((e.target as HTMLElement).closest(".handle, button")) return;
+    const zone = this.zone(e.clientX, e.clientY);
+    if (zone === "plot") {
+      const scale = this.candles.priceScale();
+      const range = scale.getVisibleRange();
+      if (range && scale.options().autoScale) {
+        this.pan = { pointer: e.pointerId, x: e.clientX, y: e.clientY, from: range.from, to: range.to, on: false };
+      }
+      return;
+    }
+    if (this.zone(e.clientX, e.clientY) !== "price") return;
+    const range = this.candles.priceScale().getVisibleRange();
+    if (!range) return;
+    this.axisDrag = { pointer: e.pointerId, y: e.clientY, from: range.from, to: range.to };
+  }
+
+  private axisMove(e: PointerEvent): void {
+    const pan = this.pan;
+    if (pan && e.pointerId === pan.pointer && !this.drag) {
+      const dx = e.clientX - pan.x;
+      const dy = e.clientY - pan.y;
+      if (!pan.on && Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 0.5) {
+        pan.on = true;
+        this.candles.priceScale().setAutoScale(false);
+      }
+      if (pan.on) {
+        const height = this.chart.panes()[0]?.getHeight() ?? this.box.clientHeight;
+        const shift = (dy * (pan.to - pan.from)) / Math.max(1, height);
+        this.candles.priceScale().setVisibleRange({ from: pan.from + shift, to: pan.to + shift });
+      }
+    }
+    const a = this.axisDrag;
+    if (!a || e.pointerId !== a.pointer) return;
+    const dy = e.clientY - a.y;
+    if (Math.abs(dy) < 3) return;
+    // Drag down = squeeze (wider range), drag up = stretch, like TradingView.
+    const factor = Math.exp(dy / 160);
+    const mid = (a.from + a.to) / 2;
+    const half = ((a.to - a.from) / 2) * factor;
+    const scale = this.candles.priceScale();
+    scale.setAutoScale(false);
+    scale.setVisibleRange({ from: mid - half, to: mid + half });
+    this.pressEnd();
+  }
+
+  private axisEnd(e: PointerEvent): void {
+    this.touches.delete(e.pointerId);
+    if (this.pan && e.pointerId === this.pan.pointer) this.pan = null;
+    if (this.axisDrag && e.pointerId === this.axisDrag.pointer) this.axisDrag = null;
+  }
+
+  /** Double tap on an axis puts it back (Lightweight Charts does this for mouse only). */
+  private tapEnd(e: PointerEvent): void {
+    if (e.pointerType === "mouse") return;
+    const zone = this.zone(e.clientX, e.clientY);
+    const now = performance.now();
+    const prev = this.lastTap;
+    if (
+      prev &&
+      prev.zone === zone &&
+      now - prev.t < DOUBLE_TAP_MS &&
+      Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 30
+    ) {
+      this.lastTap = null;
+      if (zone === "price") this.candles.priceScale().setAutoScale(true);
+      else if (zone === "time") this.resetTime();
+      return;
+    }
+    this.lastTap = { t: now, x: e.clientX, y: e.clientY, zone };
+  }
+
+  /** Default bar width, latest bar at the right edge. */
+  resetTime(): void {
+    const scale = this.chart.timeScale();
+    scale.applyOptions({ barSpacing: DEFAULT_SPACING });
+    scale.scrollToRealTime();
+  }
+
+  /** 자동 맞춤: price autoscale on every pane and the default time view. */
+  fit(): void {
+    for (const pane of this.chart.panes()) {
+      for (const series of pane.getSeries()) series.priceScale().setAutoScale(true);
+    }
+    this.resetTime();
+  }
+
+  /** 최근 봉으로: scroll to the latest bar, keeping the zoom. */
+  latest(): void {
+    this.chart.timeScale().scrollToRealTime();
   }
 
   private pressStart(e: PointerEvent): void {

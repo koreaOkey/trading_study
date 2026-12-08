@@ -201,6 +201,7 @@ export interface ServerInfo {
   at_end: boolean;
   atr_price: number | null;
   ref_price: number | null;
+  orders_open?: boolean; // added 12/8; older backends leave it out
 }
 
 export interface ServerView {

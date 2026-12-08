@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { clampStop, describeDrag, dropOutcome, linesFromLive, type Line } from "../src/orders";
-import { draftPayload, draftProblem, flipSide, weights, type Draft } from "../src/plan";
+import { clampStop, describeDrag, dropOutcome, lineLabel, linesFromLive, type Line } from "../src/orders";
+import { draftLines, draftPayload, draftProblem, flipSide, weights, type Draft } from "../src/plan";
 import { DayIndex, PriceSpace, chartTime, krTick, roundTo, tzOffset } from "../src/ticks";
 import type { LiveState } from "../src/types";
 
@@ -124,5 +124,40 @@ describe("plan draft", () => {
     expect(payload.stop).toBe(190);
     expect(payload.horizon_days).toBe(90);
     expect(payload.exit_rule).toBe("ma20");
+  });
+});
+
+describe("plan vs trading line wording (12/8 phone feedback)", () => {
+  const space = new PriceSpace("us", false, null);
+  const ctx = { space, current: 100, holding: 0, long: true, origin: 99, riskBase: null };
+  const planBuy: Line = { id: "pe0", kind: "buy", price: 99, fraction: 0.6, exit: false, removable: false, plan: true, n: 1 };
+  const liveBuy: Line = { id: "E1", kind: "buy", price: 99, fraction: 0.5, exit: false, removable: true };
+
+  test("plan lines are labelled 계획 진입 N · % · price", () => {
+    expect(lineLabel(planBuy, space, 0)).toBe("계획 진입 1 · 60% · 99.00");
+    expect(lineLabel({ ...planBuy, id: "ps", kind: "stop" }, space, 0)).toBe("계획 손절 · 99.00");
+    expect(lineLabel(liveBuy, space, 0)).toBe("매수 50% · 99.00");
+    const draft = { side: "long", entries: [99, 98], targets: [104], stop: 97 } as unknown as Draft;
+    expect(draftLines(draft).map((l) => l.n)).toEqual([1, 2, 1, undefined]);
+  });
+
+  test("plan entry bubble: below = next bar touch, at/above = fills at the open", () => {
+    const below = describeDrag(planBuy, 98.5, ctx);
+    expect(below.outcome).toBe("move");
+    expect(below.text).toContain("잠근 뒤 다음 봉이 닿으면 체결");
+    const above = describeDrag(planBuy, 100.5, ctx);
+    expect(above.outcome).toBe("move");
+    expect(above.text).toContain("잠그면 시가에 바로 체결");
+  });
+
+  test("a trading buy inside the finished bar waits for the next bar", () => {
+    const bar = { high: 100.4, low: 99.2 };
+    const inside = describeDrag(liveBuy, 99.5, { ...ctx, bar });
+    expect(inside.outcome).toBe("move");
+    expect(inside.text).toContain("이 봉은 이미 끝난 봉");
+    expect(inside.text).toContain("지금 사려면 현재가 위로");
+    const outside = describeDrag(liveBuy, 98.0, { ...ctx, bar });
+    expect(outside.text).not.toContain("끝난 봉");
+    expect(describeDrag(liveBuy, 100.2, { ...ctx, bar }).outcome).toBe("fill");
   });
 });
