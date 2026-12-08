@@ -102,6 +102,8 @@ interface Prefs {
   speed: string;
   near: boolean;
   newDay: boolean;
+  cryptoStop: string;
+  ind: { ich: boolean; vp: boolean; lower: boolean };
   res: Record<string, string>;
   market: string;
   style: string;
@@ -117,6 +119,8 @@ const DEFAULT_PREFS: Prefs = {
   speed: "normal",
   near: false,
   newDay: true,
+  cryptoStop: "",
+  ind: { ich: true, vp: true, lower: true },
   res: {},
   market: "any",
   style: "scalp",

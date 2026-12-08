@@ -55,6 +55,7 @@ export const css = (name: string): string =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 const LONG_PRESS_MS = 480;
+const CHIP_HEIGHT = 30;
 const LONG_PRESS_SLOP = 10;
 
 export class ChartView {
@@ -418,15 +419,27 @@ export class ChartView {
       // chart not laid out yet
     }
     const paneHeight = this.chart.panes()[0]?.getHeight() ?? this.box.clientHeight - timeAxis;
-    for (const handle of this.handles.values()) {
-      const y = this.candles.priceToCoordinate(handle.line.price);
+    // Chips closer than one chip height are staggered sideways (small phones).
+    const placed: { y: number; right: number; width: number }[] = [];
+    const shown = [...this.handles.values()]
+      .map((handle) => ({ handle, y: this.candles.priceToCoordinate(handle.line.price) }))
+      .sort((a, b) => (a.y ?? 0) - (b.y ?? 0));
+    for (const { handle, y } of shown) {
       if (y == null || y < -4 || y > paneHeight + 4) {
         handle.el.hidden = true;
         continue;
       }
       handle.el.hidden = false;
+      const width = (handle.el.firstElementChild as HTMLElement | null)?.offsetWidth ?? 120;
+      let right = axis;
+      for (const other of placed) {
+        if (Math.abs(other.y - y) < CHIP_HEIGHT && right < other.right + other.width + 6) {
+          right = other.right + other.width + 6;
+        }
+      }
+      placed.push({ y, right, width: width + 6 });
       handle.el.style.top = `${y}px`;
-      handle.el.style.right = `${axis}px`;
+      handle.el.style.right = `${right}px`;
     }
     const last = this.data[this.data.length - 1];
     const prev = this.data[this.data.length - 2];

@@ -48,6 +48,7 @@ const STOP_TEXT: Record<string, string> = {
   session_end: "장 끝",
   next_open: "새 장이 시작돼서 멈춤",
   end: "평가 기간 끝 · 판 끝내기로 채점",
+  day_end: "하루 끝",
   "+1h": "1시간 지남",
   "+4h": "4시간 지남",
 };
@@ -73,6 +74,12 @@ const SPEEDS: Record<string, { n: number | null; delay: number; label: string }>
   fast: { n: 5, delay: 100, label: "빠르게" },
   jump: { n: null, delay: 0, label: "한 번에" },
 };
+const CRYPTO_STOPS = [
+  ["", "없음"],
+  ["+1h", "+1시간"],
+  ["+4h", "+4시간"],
+  ["day_end", "하루 끝까지"],
+] as const;
 const VIEW_TREND = [
   ["up", "상승"],
   ["down", "하락"],
@@ -151,7 +158,9 @@ export class SessionScreen {
       onLongPress: (price, x, y) => this.openMenu(price, x, y),
       onDragStart: () => this.stopAuto(),
     });
-    this.ind = new Indicators(this.cv.chart, this.view.session.problem.market);
+    this.ind = new Indicators(this.cv.chart, this.view.session.problem.market, this.cv.candles);
+    this.ind.setResolution(this.res);
+    this.ind.onChange = () => this.renderHeader();
     this.cv.onData = (data) => this.ind.update(data);
     document.addEventListener("pointerdown", this.closeMenu);
   }
@@ -234,6 +243,7 @@ export class SessionScreen {
       time: (t) => this.timeLabel(t),
       tick: (t, type) => this.tickLabel(t, type),
     });
+    this.ind.setResolution(this.res);
     const visible = isDaily(this.res) ? 120 : 100;
     this.cv.setBars(data, visible);
     this.cv.setFuture(this.view.session.phase !== "finished" && !this.view.server.at_end);
@@ -280,7 +290,7 @@ export class SessionScreen {
       const name = masked ? `D${i}` : `${w.day.slice(5)} D${i}`;
       if (cursor <= open) return `${name} 시작 전`;
       if (cursor <= close + 60) {
-        if (cursor >= close) return `${name} 장 끝`;
+        if (cursor >= close) return `${name} ${s.problem.market === "crypto" ? "하루 끝" : "장 끝"}`;
         return `${name} ${wallHM(cursor + tzOffset(this.tz, cursor))}`;
       }
     }
@@ -395,7 +405,12 @@ export class SessionScreen {
     const p = prefs();
     // Daily decision bars: every step is a new session, so "새 장" would stop each bar.
     const daily = isDaily(this.view.session.plan?.decision_resolution ?? "");
-    return ["fill", ...(p.near ? ["near_line"] : []), ...(p.newDay && !daily ? ["next_open"] : [])];
+    const out = ["fill", ...(p.near ? ["near_line"] : [])];
+    if (this.view.session.problem.market === "crypto") {
+      // No sessions in crypto: stop by time (+1h/+4h) or at the end of the UTC day.
+      if (!daily && p.cryptoStop) out.push(p.cryptoStop);
+    } else if (p.newDay && !daily) out.push("next_open");
+    return out;
   }
 
   private async step(n: number | null, until: string[]): Promise<StepResult> {
@@ -439,7 +454,11 @@ export class SessionScreen {
       if (!this.auto) break;
       if (!result || result.stopped_by !== "n" || result.server.at_end) {
         this.auto = false;
-        if (result) this.pushLog(STOP_TEXT[result.stopped_by] ?? result.stopped_by);
+        if (result) {
+          const crypto = this.view.session.problem.market === "crypto";
+          const key = crypto && result.stopped_by === "session_end" ? "day_end" : result.stopped_by;
+          this.pushLog(STOP_TEXT[key] ?? key);
+        }
         if (result?.server.at_end && result.stopped_by !== "end") this.pushLog(STOP_TEXT.end ?? "");
         this.refresh();
         break;
@@ -827,6 +846,8 @@ export class SessionScreen {
     const stat = (label: string, value: string, cls = "") =>
       h("div", { class: "stat" }, h("span", {}, label), h("b", { class: cls }, value));
     const pending = live?.pending ?? [];
+    const crypto = s.problem.market === "crypto";
+    const daily = isDaily(s.plan?.decision_resolution ?? "");
     put(this.panel, 
       h(
         "div",
@@ -836,6 +857,7 @@ export class SessionScreen {
         stat("평가", signedR(live?.unrealized_r ?? 0, 1), tone(live?.unrealized_r)),
         stat("실현", signedR(live?.realized_r ?? 0, 1), tone(live?.realized_r)),
       ),
+      // Phone: step + buy/sell stay in the first screenful; settings and lists below.
       this.section(
         `진행 · ${RES_LABEL[s.plan?.decision_resolution ?? ""] ?? ""}봉 단위`,
         h(
@@ -848,25 +870,7 @@ export class SessionScreen {
             this.auto ? "멈춤 ⏸" : "빨리 감기 ⏩",
           ),
         ),
-        seg(
-          Object.entries(SPEEDS).map(([k, v]) => [k, v.label] as const),
-          p.speed,
-          (v) => (savePrefs({ speed: v }), this.refresh()),
-          { small: true },
-        ),
-        h(
-          "div",
-          { class: "row wrap" },
-          h("span", { class: "chipnote" }, "체결되면 멈춤"),
-          toggle("선 가까이 오면 멈춤", p.near, (v) => (savePrefs({ near: v }), this.refresh())),
-          isDaily(s.plan?.decision_resolution ?? "")
-            ? null
-            : toggle("새 장이면 멈춤", p.newDay, (v) => (savePrefs({ newDay: v }), this.refresh())),
-        ),
         done ? h("p", { class: "warn small" }, "평가 기간이 끝났습니다. 판 끝내기로 채점하세요.") : null,
-      ),
-      this.section(
-        "주문",
         h(
           "div",
           { class: "trade" },
@@ -884,7 +888,36 @@ export class SessionScreen {
             ),
           ),
         ),
-        h("p", { class: "muted small" }, "지금 봉 종가로 체결. 차트를 길게 누르면 그 가격에 지정가, 선을 끌어 옮기거나 현재가 너머로 놓으면 바로 체결."),
+      ),
+      this.section(
+        "빨리 감기",
+        seg(
+          Object.entries(SPEEDS).map(([k, v]) => [k, v.label] as const),
+          p.speed,
+          (v) => (savePrefs({ speed: v }), this.refresh()),
+          { small: true },
+        ),
+        h(
+          "div",
+          { class: "row wrap" },
+          h("span", { class: "chipnote" }, "체결되면 멈춤"),
+          toggle("선 가까이 오면 멈춤", p.near, (v) => (savePrefs({ near: v }), this.refresh())),
+          crypto || daily
+            ? null
+            : toggle("새 장이면 멈춤", p.newDay, (v) => (savePrefs({ newDay: v }), this.refresh())),
+        ),
+        crypto && !daily
+          ? h(
+              "div",
+              { class: "field" },
+              h("span", { class: "k" }, "코인: 시간이 되면 멈춤"),
+              seg(CRYPTO_STOPS, p.cryptoStop, (v) => (savePrefs({ cryptoStop: v }), this.refresh()), { small: true }),
+            )
+          : null,
+      ),
+      this.section(
+        "주문",
+        h("p", { class: "muted small" }, "매수·매도 버튼은 지금 봉 종가로 체결. 차트를 길게 누르면 그 가격에 지정가, 선을 끌어 옮기거나 현재가 너머로 놓으면 바로 체결."),
         pending.length || live?.stop != null
           ? h(
               "ul",
@@ -899,10 +932,10 @@ export class SessionScreen {
               ),
               live?.stop != null ? h("li", { class: "stop" }, `손절 · ${this.space.fmt(this.space.disp(live.stop))}`) : null,
             )
-          : null,
+          : h("p", { class: "muted small" }, "걸린 주문 없음"),
       ),
       this.section("기록", h("ol", { class: "log" }, ...this.log.map((t) => h("li", {}, t)))),
-      h("div", { class: "sticky" }, h("button", { type: "button", class: `btn wide ${done ? "pri" : ""}`, onclick: () => this.finish() }, "판 끝내기 · 채점")),
+      h("div", { class: "end" }, h("button", { type: "button", class: `btn wide ${done ? "pri" : ""}`, onclick: () => this.finish() }, "판 끝내기 · 채점")),
     );
   }
 

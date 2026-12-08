@@ -56,6 +56,11 @@ a { color: var(--accent); }
   background: var(--surface); color: var(--muted); font-size: 13px; cursor: pointer;
 }
 .tog.on { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); border-color: var(--accent); color: var(--ink); }
+.chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.chips .tog { flex: none; white-space: nowrap; }
+@media (max-width: 759px) { .chips .chipnote { display: none; } .sess { grid-template-rows: auto minmax(260px, 1fr) minmax(0, 40dvh); } }
+.chips .tog { min-height: 30px; font-size: 12px; padding: 0 10px; }
+.chips .chipnote { font-size: 11px; }
 .chipnote { font-size: 12px; color: var(--muted); padding: 0 4px; }
 .row { display: flex; gap: 6px; align-items: center; }
 .row > .btn { flex: 1; }
@@ -142,8 +147,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .stat { background: var(--chip); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; }
 .stat span { font-size: 11px; color: var(--muted); }
 .stat b { font-family: var(--f-mono); font-size: 15px; }
-.trade { display: flex; flex-direction: column; gap: 6px; }
-.trade .btn { padding: 0 6px; white-space: nowrap; font-size: 14px; }
+.trade { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.end { padding: 10px 0 4px; }
+.trade .btn { padding: 0 6px; white-space: nowrap; font-size: 14px; min-height: 40px; }
 .orders { list-style: none; margin: 8px 0 0; padding: 0; font-family: var(--f-mono); font-size: 13px; }
 .orders li { display: flex; align-items: center; justify-content: space-between; min-height: 36px; border-bottom: 1px dashed var(--line); }
 .orders li.buy { color: var(--up); } .orders li.sell { color: var(--down); } .orders li.stop { color: var(--warn); }
