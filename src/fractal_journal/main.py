@@ -101,6 +101,7 @@ from fractal_journal.server_replay import (
     ServerSessionCreate,
     ServerView,
     StepRequest,
+    UndoRequest,
     StepResult,
     VolumeProfile,
 )
@@ -1080,6 +1081,12 @@ def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
         session_id: str, payload: ServerIntentCreate, _: Annotated[None, write]
     ) -> ServerView:
         return replay.view(replay.add_intent(session_id, payload))
+
+    @app.post("/api/practice/server/sessions/{session_id}/undo")
+    def server_undo(
+        session_id: str, payload: UndoRequest, _: Annotated[None, write]
+    ) -> ServerView:
+        return replay.view(replay.undo(session_id, payload.from_seq))
 
     @app.post("/api/practice/server/sessions/{session_id}/finish")
     def server_finish(session_id: str, _: Annotated[None, write]) -> ServerView:

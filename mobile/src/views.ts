@@ -24,6 +24,7 @@ export type ViewKind =
   | "auto_start"
   | "auto_stop"
   | "fill"
+  | "undo"
   | "finish";
 
 export const VIEW_LABEL: Record<string, string> = {
@@ -42,6 +43,7 @@ export const VIEW_LABEL: Record<string, string> = {
   auto_start: "빨리 감기 시작",
   auto_stop: "빨리 감기 멈춤",
   fill: "체결",
+  undo: "되돌림",
   finish: "판 끝내기",
 };
 

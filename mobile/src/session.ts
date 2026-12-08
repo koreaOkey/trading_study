@@ -5,7 +5,7 @@ import { TickMarkType } from "lightweight-charts";
 
 import { ApiError, api, apiBlobUrl, message } from "./api";
 import { ChartView, type Marker } from "./chart";
-import { h, prefs, put, savePrefs, seg, signedR, toast, toggle, tone } from "./dom";
+import { h, prefs, put, savePrefs, seg, signedR, toast, toastAction, toggle, tone } from "./dom";
 import { Indicators } from "./indicators";
 import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
 import { DrawLayer, type Drawing } from "./drawings";
@@ -203,6 +203,8 @@ export class SessionScreen {
       },
     });
     this.ind = new Indicators(this.cv.chart, this.view.session.problem.market, this.cv.candles);
+    this.cv.legendExtra = (t) => this.ind.legend(t);
+    this.cv.priceText = (p) => this.space.fmt(p);
     this.ind.setResolution(this.res);
     this.ind.onChange = () => this.renderHeader();
     this.ind.profileSource = async (fromS, toS) => {
@@ -376,9 +378,7 @@ export class SessionScreen {
     const trading = s.phase === "trading" && !this.view.server.at_end;
     put(
       this.fsbar,
-      trading ? h("button", { type: "button", class: "pri", onclick: () => this.stepOne() }, "한 봉 ▶") : null,
-      trading ? this.ffButton("") : null,
-      trading ? h("button", { type: "button", class: "mult", "aria-label": "배속 바꾸기", onclick: () => this.cycleMult() }, "배속") : null,
+      ...(trading ? this.playButtons("", false) : []),
       h("button", { type: "button", "aria-label": "전체 화면 끝", onclick: () => this.toggleFull() }, "⤡"),
     );
   }
@@ -643,7 +643,7 @@ export class SessionScreen {
       live && live.position_units !== 0 && live.average_price != null && s.phase !== "finished"
         ? this.space.disp(live.average_price)
         : null;
-    this.cv.setAverage(avg);
+    this.cv.setAverage(avg, live?.unrealized_r != null ? `평가 ${signedR(live.unrealized_r, 1)}` : "평단");
     const fills = (s.phase === "finished" ? s.score?.live?.fills : live?.fills) ?? live?.fills ?? [];
     const marks = this.markers(fills);
     const after = this.afterExit();
@@ -1056,6 +1056,7 @@ export class SessionScreen {
     if (fills.length > before) {
       const f = fills[fills.length - 1]!;
       this.record("fill", `체결 ${f.units > 0 ? "매수" : "매도"} ${this.space.fmt(this.space.disp(f.price))} · ${pct(Math.abs(f.units))} (${SOURCE_TEXT[f.source] ?? f.source})`);
+      this.fillFeedback();
       this.checkDone();
     }
   }
@@ -1071,14 +1072,15 @@ export class SessionScreen {
       {
         type: "button",
         class: `${cls} ff${this.auto ? " on" : ""}`,
-        "aria-label": this.auto ? "멈춤" : "빨리 감기",
+        "aria-label": this.auto ? "멈춤" : "재생 (길게: 배속)",
         disabled: done && !this.auto,
         onclick: () => {
-          if (long) return void (long = false);
+          // the long press re-renders this button: its click lands on the new one
+          if (long || performance.now() - this.multAt < 900) return void (long = false);
           void this.toggleAuto();
         },
       },
-      this.auto ? "⏸" : "⏩",
+      this.auto ? "⏸" : "⏯",
       h("small", {}, mult),
     );
     el.addEventListener("pointerdown", () => {
@@ -1091,7 +1093,10 @@ export class SessionScreen {
   }
 
   /** 1× → 2× → 4× → 8× → 16× → 1×; takes effect from the next step (also mid-play). */
+  private multAt = -1e9;
+
   private cycleMult(): void {
+    this.multAt = performance.now();
     const p = prefs();
     const i = MULTS.indexOf(p.mult || 1);
     const next = MULTS[(i + 1) % MULTS.length] ?? 1;
@@ -1204,9 +1209,13 @@ export class SessionScreen {
   private send(body: Record<string, unknown>, restore?: () => void): void {
     void this.run(async () => {
       try {
+        const seq = this.view.session.intents.length;
+        const fills = this.view.session.live?.fills.length ?? 0;
         const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
         this.apply(view);
         this.record(body.kind as ViewKind, this.intentLabel(body));
+        const now = view.session.live?.fills ?? [];
+        if (now.length > fills && !this.auto) this.offerUndo(seq, now.slice(fills));
       } catch (error) {
         restore?.();
         throw error;
@@ -1254,6 +1263,72 @@ export class SessionScreen {
         this.pushLog(STOP_TEXT.end ?? "");
         this.refresh();
       }
+    });
+  }
+
+  /** A bar was revealed since the lock (market orders and fills start there). */
+  private firstBar(): boolean {
+    const srv = this.view.server;
+    return srv.first_bar ?? srv.orders_open ?? true;
+  }
+
+  /** ▶ 한 봉 · ⏯ 재생/멈춤 (길게: 배속) · ⏭ 다음 체결까지. */
+  private playButtons(cls: string, done: boolean): HTMLElement[] {
+    const c = cls ? `${cls} ` : "";
+    return [
+      h("button", { type: "button", class: `${c}pri step1`, "aria-label": "한 봉", title: "한 봉 (Space)", disabled: done, onclick: () => this.stepOne() }, "▶"),
+      this.ffButton(cls, done),
+      h("button", { type: "button", class: `${c}tofill`, "aria-label": "다음 체결까지", title: "다음 체결까지 (F)", disabled: done, onclick: () => this.stepToFill() }, "⏭"),
+    ];
+  }
+
+  private stepToFill(): void {
+    this.stopAuto();
+    void this.run(async () => {
+      const r = await this.step(null, ["fill"]);
+      const crypto = this.view.session.problem.market === "crypto";
+      const key = crypto && r.stopped_by === "session_end" ? "day_end" : r.stopped_by;
+      this.pushLog(STOP_TEXT[key] ?? key);
+      this.record("auto_stop", `다음 체결까지 · ${STOP_TEXT[key] ?? key}`);
+      this.refresh();
+    });
+  }
+
+  /** 체결 피드백: a short buzz (Android) or a flash of the chart (iOS has no vibrate). */
+  private fillFeedback(): void {
+    if (typeof navigator.vibrate === "function" && navigator.vibrate([18, 40, 18])) return;
+    const el = this.stageEl;
+    el.classList.remove("flash");
+    void el.offsetWidth;
+    el.classList.add("flash");
+    window.setTimeout(() => el.classList.remove("flash"), 450);
+  }
+
+  /** 바로 체결 → "체결 · 되돌리기" 3초. Allowed while the cursor has not moved. */
+  private offerUndo(fromSeq: number, fills: Fill[]): void {
+    const f = fills[fills.length - 1]!;
+    const text = `체결 ${f.units > 0 ? "매수" : "매도"} ${this.space.fmt(this.space.disp(f.price))}`;
+    toastAction(text, "되돌리기", () => {
+      void this.run(async () => {
+        try {
+          const view = await api<ServerView>("POST", `/sessions/${this.id}/undo`, { from_seq: fromSeq });
+          this.apply(view);
+          this.pushLog(`되돌림 · ${text}`);
+          this.refresh();
+          this.record("undo", `되돌림 · ${text}`);
+          toast("되돌렸습니다 (채점에서 빠짐)", "info");
+        } catch (error) {
+          if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+            toast("되돌리기는 서버 업데이트 뒤에 됩니다", "info");
+            return;
+          }
+          if (error instanceof ApiError && error.status === 409) {
+            toast("봉이 넘어가 되돌릴 수 없습니다", "info");
+            return;
+          }
+          throw error;
+        }
+      });
     });
   }
 
@@ -1515,6 +1590,14 @@ export class SessionScreen {
       put(
         this.planbar,
         h("span", {}, h("b", {}, "매매 시작"), " · 첫 봉(한 봉 ▶)을 넘겨야 주문", h("span", { class: "long" }, "을 옮길 수 있습니다")),
+      );
+      return;
+    }
+    if (s.phase === "trading" && !this.firstBar()) {
+      this.planbar.hidden = false;
+      put(
+        this.planbar,
+        h("span", {}, h("b", {}, "매매 시작"), " · 주문선은 지금 옮길 수 있고 체결은 첫 봉(▶)부터"),
       );
       return;
     }
@@ -1780,11 +1863,9 @@ export class SessionScreen {
           " · 실현 ",
           h("span", { class: tone(live?.realized_r) }, signedR(live?.realized_r ?? 0, 1)),
         ),
-        h("button", { type: "button", class: "btn pri", disabled: done, onclick: () => this.stepOne() }, "한 봉 ▶"),
-        this.ffButton("btn", done),
-        h("button", { type: "button", class: "btn mult", "aria-label": "배속 바꾸기", disabled: done, onclick: () => this.cycleMult() }, "배속"),
-        h("button", { type: "button", class: "btn buy", disabled: done, onclick: () => this.intent({ kind: "buy", fraction: size }) }, `매수 ${pct(size)}`),
-        h("button", { type: "button", class: "btn sell", disabled: done, onclick: () => this.intent({ kind: "sell", fraction: size }) }, `매도 ${pct(size)}`),
+        ...this.playButtons("btn", done),
+        h("button", { type: "button", class: "btn buy", disabled: done || !this.firstBar(), title: this.firstBar() ? "" : "첫 봉부터", onclick: () => this.intent({ kind: "buy", fraction: size }) }, `매수 ${pct(size)}`),
+        h("button", { type: "button", class: "btn sell", disabled: done || !this.firstBar(), title: this.firstBar() ? "" : "첫 봉부터", onclick: () => this.intent({ kind: "sell", fraction: size }) }, `매도 ${pct(size)}`),
       );
       return;
     }

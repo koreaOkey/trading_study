@@ -104,6 +104,7 @@ class PracticeErrorCode(StrEnum):
     LEGACY = "legacy_session_v1"
     WATCH_DISABLED = "watch_plan_disabled"
     BAR_REQUIRED = "replay_bar_required"
+    UNDO_TOO_LATE = "undo_too_late"
     BAR_OUTSIDE = "bar_outside_session"
     AFTER_HOLD = "after_hold_end"
     FRACTION_REQUIRED = "fraction_required"
@@ -807,6 +808,64 @@ class PracticeService:
                 },
             ),
         )
+
+    def add_preopen_intent(
+        self, session_id: str, payload: IntentCreate, ref_price: float
+    ) -> PracticeSession:
+        """Server replay: an order change after the plan lock, before any bar.
+
+        Only order kinds (no market buy/sell); it acts from the first bar.
+        """
+        session, plan = self._require_trading(session_id)
+        if payload.kind in ("buy", "sell"):
+            raise PracticeError(PracticeErrorCode.BAR_REQUIRED)
+        live = live_state(session)
+        assert live is not None  # noqa: S101 — plan is locked
+        bar = ReplayBar(
+            time_s=payload.replay.replay_time_s,
+            open=ref_price,
+            high=ref_price,
+            low=ref_price,
+            close=ref_price,
+            volume=0.0,
+        )
+        _validate_intent(
+            payload.model_copy(
+                update={"replay": payload.replay.model_copy(update={"bar": bar})}
+            ),
+            live,
+            plan,
+        )
+        intent = Intent(
+            seq=len(session.intents),
+            kind=payload.kind,
+            fraction=payload.fraction,
+            order_id=payload.order_id,
+            stop=payload.stop,
+            price=payload.price,
+            side=payload.side,
+            tags=tuple(tag.strip()[:40] for tag in payload.tags if tag.strip()),
+            note=payload.note.strip(),
+            replay_time_s=payload.replay.replay_time_s,
+            bar_time_s=payload.replay.replay_time_s,
+            client_price=ref_price,
+            recorded_at_utc=self._clock(),
+            preopen=True,
+        )
+        return self._store.save(
+            session.model_copy(update={"intents": (*session.intents, intent)}),
+        )
+
+    def drop_intents(
+        self, session_id: str, from_seq: int, cursor_s: int
+    ) -> tuple[PracticeSession, tuple[Intent, ...]]:
+        """Server replay 되돌리기: remove the last intents if no bar went by since."""
+        session, _plan = self._require_trading(session_id)
+        dropped = tuple(i for i in session.intents if i.seq >= from_seq)
+        if not dropped or any(i.replay_time_s != cursor_s for i in dropped):
+            raise PracticeError(PracticeErrorCode.UNDO_TOO_LATE)
+        kept = tuple(i for i in session.intents if i.seq < from_seq)
+        return self._store.save(session.model_copy(update={"intents": kept})), dropped
 
     def add_integrity(
         self,

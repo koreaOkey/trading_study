@@ -194,6 +194,7 @@ export interface SessionView {
   issue_mode: string | null;
   leader: LeaderInfo | null;
   price_source: string | null;
+  intents: { seq: number; kind: string }[];
 }
 
 export interface ServerInfo {
@@ -205,6 +206,7 @@ export interface ServerInfo {
   atr_price: number | null;
   ref_price: number | null;
   orders_open?: boolean; // added 12/8; older backends leave it out
+  first_bar?: boolean; // §10 item 4: a bar revealed since the lock (fills, market orders)
 }
 
 export interface ServerView {

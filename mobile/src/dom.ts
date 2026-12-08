@@ -87,6 +87,26 @@ export function toast(text: string, kind: "error" | "info" = "error"): void {
   toastTimer = window.setTimeout(() => el?.classList.remove("show"), 3200);
 }
 
+/** Toast with one action button (되돌리기); gone after ms. */
+export function toastAction(text: string, label: string, fn: () => void, ms = 3000): void {
+  let el = document.getElementById("toast");
+  if (!el) {
+    el = h("div", { id: "toast", role: "status", "aria-live": "polite" });
+    document.body.append(el);
+  }
+  const box = el;
+  const btn = h("button", { type: "button", class: "toast-act" }, label);
+  btn.addEventListener("click", () => {
+    window.clearTimeout(toastTimer);
+    box.classList.remove("show");
+    fn();
+  });
+  box.replaceChildren(h("span", {}, text), btn);
+  box.className = "toast info act show";
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => box.classList.remove("show"), ms);
+}
+
 export function signedR(value: number | null | undefined, digits = 2): string {
   if (value == null || !Number.isFinite(value)) return "—";
   const sign = value > 0 ? "+" : value < 0 ? "−" : "";

@@ -528,6 +528,9 @@ class Intent(BaseModel):
     bar_time_s: int
     client_price: float
     recorded_at_utc: datetime
+    # Server replay only: placed after the plan lock, before the first bar was
+    # revealed. Acts from the first bar (no bar of its own).
+    preopen: bool = False
 
 
 class BarsUpload(BaseModel):

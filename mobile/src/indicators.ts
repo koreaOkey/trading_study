@@ -419,8 +419,12 @@ export class Indicators {
     const high = data.map((d) => d.high);
     const low = data.map((d) => d.low);
     const volume = data.map((d) => Number((d.customValues as { v?: number } | undefined)?.v ?? 0));
+    this.times = times;
+    this.vals.clear();
     for (const def of this.defs()) {
-      this.lines.get(def.key)?.setData(lineData(times, def.calc(close, volume)));
+      const v = def.calc(close, volume);
+      this.vals.set(def.key, v);
+      this.lines.get(def.key)?.setData(lineData(times, v));
     }
     if (this.ich) {
       const ich = ichimoku(high, low);
@@ -453,9 +457,33 @@ export class Indicators {
       );
       this.lower.volumeMa.setData(lineData(times, sma(volume, 20)));
       const r = rsi(close, 14);
+      this.vals.set("rsi", r);
       this.lower.rsi.setData(lineData(times, r));
       this.lower.rsiMa.setData(lineData(times, sma(r, 14)));
     }
+  }
+
+  private times: number[] = [];
+  private readonly vals = new Map<string, (number | null)[]>();
+
+  /** 값 줄: each shown line's name, color and value at chart time t (or the last bar). */
+  legend(time: number | null): { name: string; color: string; value: number | null; digits?: number }[] {
+    const t = this.times;
+    if (!t.length) return [];
+    let i = t.length - 1;
+    if (time != null) {
+      let lo = 0;
+      let hi = t.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if ((t[mid] ?? 0) <= time) lo = mid;
+        else hi = mid - 1;
+      }
+      i = lo;
+    }
+    const out: { name: string; color: string; value: number | null; digits?: number }[] = this.defs().map((d) => ({ name: d.title, color: d.color, value: this.vals.get(d.key)?.[i] ?? null }));
+    if (this.lower) out.push({ name: "RSI 14", color: "#7E57C2", value: this.vals.get("rsi")?.[i] ?? null, digits: 1 });
+    return out;
   }
 
   /** Chips that fold the heavier parts (phone screens are small). */

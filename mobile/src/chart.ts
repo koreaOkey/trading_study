@@ -22,6 +22,13 @@ import {
 import { savePaneSplit } from "./dom";
 import type { DragText, Line } from "./orders";
 
+export interface LegendItem {
+  name: string;
+  color: string;
+  value: number | null;
+  digits?: number;
+}
+
 export interface ChartHooks {
   describe(line: Line, raw: number, origin: number): DragText;
   label(line: Line): string;
@@ -92,6 +99,17 @@ export class ChartView {
   snap: ((y: number) => number | null) | null = null;
   private readonly grips: HTMLElement[] = [];
   private gripDrag: { index: number; pointer: number; y: number; heights: number[] } | null = null;
+  /** 값 줄 (top-left): indicator values at a chart time; price text. */
+  legendExtra: ((time: number | null) => LegendItem[]) | null = null;
+  priceText: (p: number) => string = (p) => p.toFixed(2);
+  private readonly legendEl: HTMLElement;
+  private legendTime: number | null = null;
+  /** 길게 누르기 = 십자선 (touch); the + on the price axis opens the order menu there. */
+  private cross: { pointer: number | null; y: number; price: number } | null = null;
+  private hover: { y: number; price: number } | null = null;
+  private hoverTimer = 0;
+  private readonly plus: HTMLButtonElement;
+  private touchInput = false;
   /** Called after bars change (indicators hook in here). */
   onData: ((data: CandlestickData<Time>[]) => void) | null = null;
 
@@ -141,7 +159,10 @@ export class ChartView {
     (window as unknown as { __trfjChart?: IChartApi }).__trfjChart = this.chart; // e2e tests
     (window as unknown as { __trfjView?: unknown }).__trfjView = this; // e2e tests
     box.addEventListener("pointerdown", (e) => this.pressStart(e));
-    box.addEventListener("pointermove", (e) => this.pressMove(e));
+    box.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "mouse") this.touchInput = false;
+      this.pressMove(e);
+    });
     box.addEventListener("pointerup", (e) => {
       this.pressEnd();
       this.tapEnd(e);
@@ -154,6 +175,42 @@ export class ChartView {
     box.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       this.fireLongPress(e.clientX, e.clientY);
+    });
+    this.legendEl = document.createElement("div");
+    this.legendEl.className = "legend";
+    box.append(this.legendEl);
+    this.plus = document.createElement("button");
+    this.plus.type = "button";
+    this.plus.className = "plus";
+    this.plus.textContent = "+";
+    this.plus.hidden = true;
+    this.plus.setAttribute("aria-label", "이 가격에 주문");
+    this.plus.addEventListener("pointerdown", (e) => e.stopPropagation(), true);
+    this.plus.addEventListener("mouseenter", () => window.clearTimeout(this.hoverTimer));
+    this.plus.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const at = this.cross ?? this.hover;
+      if (!at) return;
+      const r = this.plus.getBoundingClientRect();
+      this.hooks.onLongPress(at.price, r.left, r.top + r.height / 2);
+      this.exitCross();
+    });
+    layer.append(this.plus);
+    this.chart.subscribeCrosshairMove((param) => {
+      const time = param.time == null ? null : Number(param.time);
+      if (time !== this.legendTime) {
+        this.legendTime = time;
+        this.renderLegend();
+      }
+      if (this.cross) return;
+      if (param.point && !this.touchInput) {
+        const price = this.candles.coordinateToPrice(param.point.y);
+        window.clearTimeout(this.hoverTimer);
+        this.hover = price == null ? null : { y: param.point.y, price };
+      } else if (this.hover) {
+        window.clearTimeout(this.hoverTimer);
+        this.hoverTimer = window.setTimeout(() => (this.hover = null), 1500);
+      }
     });
     this.frameId = requestAnimationFrame(() => this.frame());
   }
@@ -207,6 +264,7 @@ export class ChartView {
     const n = data.length;
     if (n) this.chart.timeScale().setVisibleLogicalRange({ from: n - visible, to: n + 6 });
     this.onData?.(this.data);
+    this.renderLegend();
   }
 
   /** Bars from the step response: update the forming bar, append new ones. */
@@ -220,6 +278,7 @@ export class ChartView {
       this.candles.update(bar);
     }
     this.onData?.(this.data);
+    this.renderLegend();
   }
 
   bars(): CandlestickData<Time>[] {
@@ -250,13 +309,13 @@ export class ChartView {
     this.markers.setMarkers(list);
   }
 
-  setAverage(price: number | null): void {
+  setAverage(price: number | null, title = "평단"): void {
     if (price == null) {
       if (this.avg) this.candles.removePriceLine(this.avg);
       this.avg = null;
       return;
     }
-    if (this.avg) this.avg.applyOptions({ price });
+    if (this.avg) this.avg.applyOptions({ price, title });
     else
       this.avg = this.candles.createPriceLine({
         price,
@@ -264,7 +323,7 @@ export class ChartView {
         lineWidth: 1,
         lineStyle: LineStyle.Solid,
         axisLabelVisible: true,
-        title: "평단",
+        title,
       });
   }
 
@@ -460,7 +519,7 @@ export class ChartView {
   private axisStart(e: PointerEvent): void {
     if (e.pointerType === "mouse") return;
     this.touches.add(e.pointerId);
-    if (this.locked) return;
+    if (this.locked || this.cross) return;
     if (this.touches.size > 1) {
       this.pan = null; // pinch
       return;
@@ -483,6 +542,10 @@ export class ChartView {
   }
 
   private axisMove(e: PointerEvent): void {
+    if (this.cross && this.cross.pointer === e.pointerId) {
+      this.moveCross(e.clientX, e.clientY);
+      return;
+    }
     const pan = this.pan;
     if (pan && e.pointerId === pan.pointer && !this.drag) {
       const dx = e.clientX - pan.x;
@@ -513,6 +576,7 @@ export class ChartView {
 
   private axisEnd(e: PointerEvent): void {
     this.touches.delete(e.pointerId);
+    if (this.cross && this.cross.pointer === e.pointerId) this.cross.pointer = null; // stays until a tap
     if (this.pan && e.pointerId === this.pan.pointer) this.pan = null;
     if (this.axisDrag && e.pointerId === this.axisDrag.pointer) this.axisDrag = null;
   }
@@ -558,16 +622,22 @@ export class ChartView {
   }
 
   private pressStart(e: PointerEvent): void {
-    if (this.locked || (e.target as HTMLElement).closest(".handle, .grip")) return;
+    this.touchInput = e.pointerType !== "mouse";
+    if (this.locked || (e.target as HTMLElement).closest(".handle, .grip, .plus")) return;
     if (e.pointerType === "mouse") return; // right click opens the menu
     this.pressEnd();
-    const { clientX: x, clientY: y } = e;
+    if (this.cross) {
+      this.exitCross(); // a tap ends the crosshair
+      return;
+    }
+    if (this.zone(e.clientX, e.clientY) !== "plot") return;
+    const { clientX: x, clientY: y, pointerId } = e;
     this.press = {
       x,
       y,
       timer: window.setTimeout(() => {
         this.press = null;
-        this.fireLongPress(x, y);
+        this.enterCross(x, y, pointerId);
       }, LONG_PRESS_MS),
     };
   }
@@ -590,6 +660,97 @@ export class ChartView {
     if (price == null) return;
     navigator.vibrate?.(12);
     this.hooks.onLongPress(price, clientX, clientY);
+  }
+
+  /** 값 줄: 시 고 저 종 · 등락 · 범위 of the crosshair bar (else the last), then the lines. */
+  renderLegend(): void {
+    const data = this.data;
+    if (!data.length) {
+      this.legendEl.replaceChildren();
+      return;
+    }
+    let i = data.length - 1;
+    const t = this.legendTime;
+    if (t != null) {
+      const k = data.findIndex((d) => Number(d.time) === t);
+      if (k >= 0) i = k;
+    }
+    const bar = data[i]!;
+    const prev = data[i - 1];
+    const base = prev?.close ?? bar.open;
+    const change = base ? ((bar.close - base) / base) * 100 : 0;
+    const range = bar.low ? ((bar.high - bar.low) / bar.low) * 100 : 0;
+    const cls = bar.close >= bar.open ? "up" : "down";
+    const span = (text: string, c = "") => {
+      const el = document.createElement("span");
+      el.textContent = text;
+      if (c) el.className = c;
+      return el;
+    };
+    const ohlc = document.createElement("div");
+    ohlc.className = "lg-ohlc";
+    ohlc.append(
+      span("시"), span(this.priceText(bar.open), cls),
+      span("고"), span(this.priceText(bar.high), cls),
+      span("저"), span(this.priceText(bar.low), cls),
+      span("종"), span(this.priceText(bar.close), cls),
+      span(`${change >= 0 ? "+" : "−"}${Math.abs(change).toFixed(2)}%`, change >= 0 ? "up" : "down"),
+      span("범위"), span(`${range.toFixed(2)}%`, cls),
+    );
+    const lines = document.createElement("div");
+    lines.className = "lg-lines";
+    for (const item of this.legendExtra?.(t ?? Number(bar.time)) ?? []) {
+      if (item.value == null) continue;
+      const name = span(item.name);
+      const value = span(item.digits != null ? item.value.toFixed(item.digits) : this.priceText(item.value));
+      value.style.color = item.color;
+      lines.append(name, value);
+    }
+    this.legendEl.replaceChildren(ohlc, lines);
+  }
+
+  get crossActive(): boolean {
+    return this.cross != null;
+  }
+
+  private enterCross(x: number, y: number, pointer: number): void {
+    this.pan = null;
+    this.axisDrag = null;
+    this.chart.applyOptions({ handleScroll: false, handleScale: false });
+    this.cross = { pointer, y: 0, price: 0 };
+    this.moveCross(x, y);
+    navigator.vibrate?.(12);
+  }
+
+  private moveCross(clientX: number, clientY: number): void {
+    const c = this.cross;
+    if (!c) return;
+    const rect = this.box.getBoundingClientRect();
+    const paneHeight = this.chart.panes()[0]?.getHeight() ?? rect.height;
+    const y = Math.max(0, Math.min(paneHeight - 1, clientY - rect.top));
+    const price = this.candles.coordinateToPrice(y);
+    if (price == null) return;
+    const scale = this.chart.timeScale();
+    const last = this.data[this.data.length - 1];
+    let time = scale.coordinateToTime(clientX - rect.left);
+    if (time == null && last) time = last.time;
+    if (time == null) return;
+    // snap to an existing bar (the crosshair needs one)
+    const logical = scale.coordinateToLogical(clientX - rect.left);
+    if (logical != null) {
+      const bar = this.data[Math.max(0, Math.min(this.data.length - 1, Math.round(logical)))];
+      if (bar) time = bar.time;
+    }
+    c.y = y;
+    c.price = price;
+    this.chart.setCrosshairPosition(price, time, this.candles);
+  }
+
+  exitCross(): void {
+    if (!this.cross) return;
+    this.cross = null;
+    this.chart.clearCrosshairPosition();
+    if (!this.locked) this.chart.applyOptions({ handleScroll: SCROLL, handleScale: SCALE });
   }
 
   /** Separator grips: drag to give the volume/RSI panes more or less height. */
@@ -658,6 +819,12 @@ export class ChartView {
       // chart not laid out yet
     }
     this.placeGrips(axis);
+    const at = this.cross ?? this.hover;
+    this.plus.hidden = !at || this.locked;
+    if (at) {
+      this.plus.style.top = `${at.y}px`;
+      this.plus.style.right = `${Math.max(0, axis - 26)}px`;
+    }
     const paneHeight = this.chart.panes()[0]?.getHeight() ?? this.box.clientHeight - timeAxis;
     // Chips closer than one chip height are staggered sideways (small phones).
     const placed: { y: number; right: number; width: number }[] = [];

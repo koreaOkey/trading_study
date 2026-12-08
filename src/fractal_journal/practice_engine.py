@@ -361,7 +361,29 @@ def _apply_intent(
         )
 
 
-def simulate(data: SimulationInput) -> SimulationResult:
+def _intents_by_bar(
+    data: SimulationInput, bars: Sequence[ReplayBar]
+) -> tuple[dict[int, list[Intent]], list[Intent]]:
+    by_index: dict[int, list[Intent]] = {}
+    preopen: list[Intent] = []
+    for intent in sorted(data.intents, key=lambda item: item.seq):
+        if intent.preopen:
+            preopen.append(intent)
+            continue
+        index = _index_at_or_before(bars, intent.bar_time_s + data.intent_offset_s)
+        if index is not None:
+            by_index.setdefault(index, []).append(intent)
+    return by_index, preopen
+
+
+def _preopen_bar(intent: Intent) -> ReplayBar:
+    p = intent.client_price
+    return ReplayBar(
+        time_s=intent.bar_time_s, open=p, high=p, low=p, close=p, volume=0.0
+    )
+
+
+def simulate(data: SimulationInput) -> SimulationResult:  # noqa: C901
     plan = data.plan
     bars = [bar for bar in data.bars if bar.time_s <= data.hold_end_s]
     book = _Book(stop=plan.stop, orders=_plan_orders(plan))
@@ -376,14 +398,18 @@ def simulate(data: SimulationInput) -> SimulationResult:
         )
     for order in book.orders:
         order.active_from = active_from
-    intents_by_index: dict[int, list[Intent]] = {}
-    for intent in sorted(data.intents, key=lambda item: item.seq):
-        index = _index_at_or_before(bars, intent.bar_time_s + data.intent_offset_s)
-        if index is not None:
-            intents_by_index.setdefault(index, []).append(intent)
+    intents_by_index, preopen = _intents_by_bar(data, bars)
     position_by_bar: list[float] = []
+    if preopen and data.start_index >= len(bars):
+        # Nothing revealed yet: show the orders as they will stand at the first bar.
+        for intent in preopen:
+            bar = _preopen_bar(intent)
+            _apply_intent(book, intent, bar, plan.side, active_from - 1)
     for index in range(data.start_index, len(bars)):
         bar = bars[index]
+        # Pre-open order changes act from the first bar (orders only, no fills).
+        for intent in preopen if index == data.start_index else ():
+            _apply_intent(book, intent, bar, plan.side, max(index, active_from) - 1)
         _process_orders(book, bar, index)
         for intent in intents_by_index.get(index, []):
             _apply_intent(book, intent, bar, plan.side, index)

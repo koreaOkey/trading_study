@@ -180,11 +180,13 @@ def test_step_until_fill_stops_on_the_fill_bar(replay: ServerReplay) -> None:
 
 def test_drag_intents_and_finish_score(replay: ServerReplay) -> None:
     sid = _lock(replay, entries=(PlanLevel(price=90.5, weight=100),), stop=89.0)
-    assert not replay.view(replay.get(sid)).server.orders_open
-    with pytest.raises(PracticeError):  # no bar revealed yet
+    info = replay.view(replay.get(sid)).server
+    assert info.orders_open  # limits may move before the first bar (§10 item 4)
+    assert not info.first_bar
+    with pytest.raises(PracticeError):  # no bar revealed yet: no market buy
         replay.add_intent(sid, ServerIntentCreate(kind="buy", fraction=0.25))
     replay.step(sid, StepRequest(n=1))
-    assert replay.view(replay.get(sid)).server.orders_open
+    assert replay.view(replay.get(sid)).server.first_bar
     # drag the planned buy line above the price → fills now (cancel + buy)
     session = replay.add_intent(
         sid, ServerIntentCreate(kind="move_order", order_id="E1", price=150.0)
@@ -439,3 +441,50 @@ def test_record_routes(tmp_path: Path) -> None:
     )
     assert chart.status_code == 200
     assert chart.json()["cursor_s"] == 1
+
+
+def test_preopen_order_moves_act_from_the_first_bar(replay: ServerReplay) -> None:
+    sid = _lock(replay)
+    before = replay.get(sid).cursor_s
+    session = replay.add_intent(
+        sid, ServerIntentCreate(kind="move_order", order_id="E1", price=97.0)
+    )
+    assert session.cursor_s == before  # nothing revealed, nothing filled
+    assert session.intents[-1].preopen
+    live = replay.practice.view(session).live
+    assert live is not None
+    assert live.pending[0].price == 97.0
+    assert not live.fills
+    session = replay.add_intent(
+        sid,
+        ServerIntentCreate(kind="place_limit", side="buy", fraction=0.5, price=95.0),
+    )
+    live = replay.practice.view(session).live
+    assert live is not None
+    assert sorted(o.price for o in live.pending) == [95.0, 97.0]
+    result = replay.step(sid, StepRequest(until=("fill",), res="1"))
+    fill = result.new_fills[0]
+    assert fill.source == "plan_entry"
+    assert fill.price <= 97.0
+    assert fill.price > 96.0  # the moved line, not the planned 96
+    assert fill.time_s >= _open_s()
+
+
+def test_undo_while_the_cursor_has_not_moved(replay: ServerReplay) -> None:
+    sid = _lock(replay)
+    replay.step(sid, StepRequest(n=1))
+    seq = len(replay.get(sid).intents)
+    session = replay.add_intent(sid, ServerIntentCreate(kind="buy", fraction=0.25))
+    live = replay.practice.view(session).live
+    assert live is not None
+    assert live.position_units == pytest.approx(0.25)
+    session = replay.undo(sid, seq)
+    live = replay.practice.view(session).live
+    assert live is not None
+    assert live.position_units == 0
+    assert len(session.intents) == seq
+    assert [u["kind"] for u in replay.undone(sid)] == ["buy"]
+    replay.add_intent(sid, ServerIntentCreate(kind="buy", fraction=0.25))
+    replay.step(sid, StepRequest(n=1))
+    with pytest.raises(PracticeError):  # a bar went by: too late
+        replay.undo(sid, seq)

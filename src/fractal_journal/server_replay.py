@@ -17,6 +17,7 @@ bars supplied by the server instead of the extension. No integrity checks are
 needed (the server owns the clock); orders are accepted on any chart bar.
 """
 
+import json
 import math
 import random
 import secrets
@@ -149,6 +150,12 @@ class ServerIntentCreate(BaseModel):
     note: str = Field(default="", max_length=300)
 
 
+class UndoRequest(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    from_seq: int = Field(ge=0)
+
+
 class StepRequest(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
@@ -187,6 +194,9 @@ class ServerInfo(BaseModel):
     # Orders act at a revealed decision bar's close: false right after locking,
     # until the first bar is out (the app then asks for 한 봉 ▶ first).
     orders_open: bool = True
+    # Server replay: a bar was revealed since the lock (market buy/sell and fills
+    # start here; limit/stop changes are allowed before it, §10 item 4).
+    first_bar: bool = True
 
 
 class VolumeProfile(BaseModel):
@@ -738,7 +748,8 @@ class ServerReplay:
             and session.cursor_s >= last,
             atr_price=self._atr_price(session),
             ref_price=self._ref_price(session),
-            orders_open=session.phase is SessionPhase.TRADING
+            orders_open=session.phase is SessionPhase.TRADING,
+            first_bar=session.phase is SessionPhase.TRADING
             and self._decision_bar(session) is not None,
         )
 
@@ -851,7 +862,7 @@ class ServerReplay:
             )
         bar = self._decision_bar(session)
         if bar is None:
-            raise PracticeError(PracticeErrorCode.BAR_REQUIRED)
+            return self._add_preopen(session, payload)
         live = self.practice.view(session).live
         intents = self._translate(payload, bar, live)
         snapshot = ReplaySnapshot(
@@ -866,6 +877,58 @@ class ServerReplay:
                 IntentCreate(kind=kind, replay=snapshot, **data),  # type: ignore[arg-type]
             )
         return session
+
+    def _add_preopen(
+        self, session: PracticeSession, payload: ServerIntentCreate
+    ) -> PracticeSession:
+        """Before the first bar: orders may be placed/moved, nothing fills yet."""
+        plan = session.plan
+        assert plan is not None  # noqa: S101
+        if payload.kind in {"buy", "sell"}:
+            raise PracticeError(PracticeErrorCode.BAR_REQUIRED)
+        ref = self._ref_price(session)
+        if ref is None:
+            raise PracticeError(PracticeErrorCode.BAR_REQUIRED)
+        snapshot = ReplaySnapshot(
+            replay_time_s=session.cursor_s or 0,
+            resolution=plan.decision_resolution,
+        )
+        return self.practice.add_preopen_intent(
+            session.session_id,
+            IntentCreate(
+                kind=payload.kind,
+                replay=snapshot,
+                **payload.model_dump(exclude={"kind"}),
+            ),
+            ref,
+        )
+
+    def _undone_path(self, session_id: str) -> Path:
+        return self.store.directory.parent / "server_undone" / f"{session_id}.jsonl"
+
+    def undo(self, session_id: str, from_seq: int) -> PracticeSession:
+        """되돌리기: drop intents from seq on while the cursor has not moved.
+
+        They leave the score (removed from the session) and are kept in
+        practice/server_undone/<id>.jsonl as a record.
+        """
+        session = self.get(session_id)
+        updated, dropped = self.practice.drop_intents(
+            session_id, from_seq, session.cursor_s or 0
+        )
+        path = self._undone_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            for intent in dropped:
+                fh.write(intent.model_dump_json() + "\n")
+        return self._sync_bars(updated, updated.cursor_s or 0)
+
+    def undone(self, session_id: str) -> list[dict[str, object]]:
+        path = self._undone_path(session_id)
+        if not path.exists():
+            return []
+        lines = path.read_text("utf-8").splitlines()
+        return [json.loads(line) for line in lines if line]
 
     @staticmethod
     def _translate(
