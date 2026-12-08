@@ -1,0 +1,2461 @@
+[
+ {
+  "layout_id": "Lbh7g7ik",
+  "layout": "한개 차트",
+  "charts": [
+   {
+    "symbol": "KRX:KOSPI",
+    "res": "15",
+    "visible": [
+     {
+      "name": "Ichimoku Cloud",
+      "script": "STD;Ichimoku%1Cloud",
+      "inputs": {
+       "Conversion Line Length": 9,
+       "Base Line Length": 26,
+       "Leading Span B Length": 52,
+       "Lagging Span": 26
+      }
+     },
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "#2962ff",
+       "Down": "#FFEB3B",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255,152,0,0.4)",
+       "chart.left_visible_bar_time": 1794198600000,
+       "chart.right_visible_bar_time": 1796695200000
+      }
+     },
+     {
+      "name": "EMA 7/20/30/50/100/200",
+      "script": "USER;22e80cae3ff94952b90dea5f50d92e09",
+      "inputs": {
+       "소스": "close",
+       "EMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200
+      }
+     },
+     {
+      "name": "SMA 7/20/30/50/100/200 + VWMA 100",
+      "script": "USER;5580628027d54c60b0a70a6c88f6205b",
+      "inputs": {
+       "소스": "close",
+       "SMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200,
+       "VWMA": true,
+       "in_14": 100
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "Relative Strength Index",
+      "script": "STD;RSI",
+      "inputs": {
+       "RSI Length": 14,
+       "Source": "close",
+       "Calculate Divergence": false,
+       "Type": "SMA",
+       "Length": 14,
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "xjWwYh8f",
+  "layout": "2개 차트 비교",
+  "charts": [
+   {
+    "symbol": "BYBIT:ETHUSDT.P",
+    "res": "240",
+    "visible": [
+     {
+      "name": "Ichimoku Cloud",
+      "script": "STD;Ichimoku%1Cloud",
+      "inputs": {
+       "Conversion Line Length": 9,
+       "Base Line Length": 26,
+       "Leading Span B Length": 52,
+       "Lagging Span": 26
+      }
+     },
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "rgba(0, 0, 0, 0)",
+       "Down": "rgba(255, 255, 255, 0)",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255, 235, 59, 0.3719)",
+       "chart.left_visible_bar_time": 1788753600000,
+       "chart.right_visible_bar_time": 1796688000000
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "KRX_DLY:S501!",
+    "res": "240",
+    "visible": [
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "rgba(0, 0, 0, 0)",
+       "Down": "rgba(255, 255, 255, 0)",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255, 235, 59, 0.3719)",
+       "chart.left_visible_bar_time": 1788824700000,
+       "chart.right_visible_bar_time": 1796687100000
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "Y17QbNUG",
+  "layout": "3개짜리 레이아웃",
+  "charts": [
+   {
+    "symbol": "BATS:VST",
+    "res": "1W",
+    "visible": [
+     {
+      "name": "Ichimoku Cloud",
+      "script": "STD;Ichimoku%1Cloud",
+      "inputs": {
+       "Conversion Line Length": 9,
+       "Base Line Length": 26,
+       "Leading Span B Length": 52,
+       "Lagging Span": 26
+      }
+     },
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "#2962ff",
+       "Down": "#FFEB3B",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255,152,0,0.4)",
+       "chart.left_visible_bar_time": 1690810200000,
+       "chart.right_visible_bar_time": 1796653800000
+      }
+     },
+     {
+      "name": "SMA 7/20/30/50/100/200 + VWMA 100",
+      "script": "USER;5580628027d54c60b0a70a6c88f6205b",
+      "inputs": {
+       "소스": "close",
+       "SMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200,
+       "VWMA": true,
+       "in_14": 100
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "Relative Strength Index",
+      "script": "STD;RSI",
+      "inputs": {
+       "RSI Length": 14,
+       "Source": "close",
+       "Calculate Divergence": false,
+       "Type": "SMA",
+       "Length": 14,
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BATS:RKLB",
+    "res": "1W",
+    "visible": [
+     {
+      "name": "Ichimoku Cloud",
+      "script": "STD;Ichimoku%1Cloud",
+      "inputs": {
+       "Conversion Line Length": 9,
+       "Base Line Length": 26,
+       "Leading Span B Length": 52,
+       "Lagging Span": 26
+      }
+     },
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "#2962ff",
+       "Down": "#FFEB3B",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255,152,0,0.4)",
+       "chart.left_visible_bar_time": 1690810200000,
+       "chart.right_visible_bar_time": 1796653800000
+      }
+     },
+     {
+      "name": "EMA 7/20/30/50/100/200",
+      "script": "USER;22e80cae3ff94952b90dea5f50d92e09",
+      "inputs": {
+       "소스": "close",
+       "EMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200
+      }
+     },
+     {
+      "name": "SMA 7/20/30/50/100/200 + VWMA 100",
+      "script": "USER;5580628027d54c60b0a70a6c88f6205b",
+      "inputs": {
+       "소스": "close",
+       "SMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200,
+       "VWMA": true,
+       "in_14": 100
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "Relative Strength Index",
+      "script": "STD;RSI",
+      "inputs": {
+       "RSI Length": 14,
+       "Source": "close",
+       "Calculate Divergence": false,
+       "Type": "SMA",
+       "Length": 14,
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "IG:NASDAQ",
+    "res": "1W",
+    "visible": [
+     {
+      "name": "Ichimoku Cloud",
+      "script": "STD;Ichimoku%1Cloud",
+      "inputs": {
+       "Conversion Line Length": 9,
+       "Base Line Length": 26,
+       "Leading Span B Length": 52,
+       "Lagging Span": 26
+      }
+     },
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "#2962ff",
+       "Down": "#FFEB3B",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255,152,0,0.4)",
+       "chart.left_visible_bar_time": 1690758000000,
+       "chart.right_visible_bar_time": 1796601600000
+      }
+     },
+     {
+      "name": "EMA 7/20/30/50/100/200",
+      "script": "USER;22e80cae3ff94952b90dea5f50d92e09",
+      "inputs": {
+       "소스": "close",
+       "EMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200
+      }
+     },
+     {
+      "name": "SMA 7/20/30/50/100/200 + VWMA 100",
+      "script": "USER;5580628027d54c60b0a70a6c88f6205b",
+      "inputs": {
+       "소스": "close",
+       "SMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200,
+       "VWMA": true,
+       "in_14": 100
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "Relative Strength Index",
+      "script": "STD;RSI",
+      "inputs": {
+       "RSI Length": 14,
+       "Source": "close",
+       "Calculate Divergence": false,
+       "Type": "SMA",
+       "Length": 14,
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "IWqrPgjp",
+  "layout": "알트 상대 강도 보기",
+  "charts": [
+   {
+    "symbol": "KRX:036640",
+    "res": "1W",
+    "visible": [
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "rgba(0, 0, 0, 0)",
+       "Down": "rgba(255, 255, 255, 0)",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255, 235, 59, 0.3719)",
+       "chart.left_visible_bar_time": 1477872000000,
+       "chart.right_visible_bar_time": 1796601600000
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BATS:VST",
+    "res": "1W",
+    "visible": [
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "rgba(0, 0, 0, 0)",
+       "Down": "rgba(255, 255, 255, 0)",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255, 235, 59, 0.3719)",
+       "chart.left_visible_bar_time": 1477920600000,
+       "chart.right_visible_bar_time": 1796653800000
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "uBG3uEWu",
+  "layout": "휴대폰용 추세(BTC, Total3)",
+  "charts": [
+   {
+    "symbol": "BINANCE:BTCUSDT",
+    "res": "240",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "CRYPTOCAP:TOTAL3",
+    "res": "240",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "HdDKt4zU",
+  "layout": "휴대폰용 추세 확인",
+  "charts": [
+   {
+    "symbol": "BINANCE:BTCUSDT",
+    "res": "5",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:ETHUSDT",
+    "res": "5",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "XYeZSyyY",
+  "layout": "추세 확인",
+  "charts": [
+   {
+    "symbol": "BINANCE:BTCUSDT",
+    "res": "5",
+    "visible": [
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:ETHUSDT",
+    "res": "5",
+    "visible": [
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "CRYPTOCAP:TOTAL3",
+    "res": "5",
+    "visible": [
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "CRYPTOCAP:BTC.D",
+    "res": "5",
+    "visible": [
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "CRYPTOCAP:USDT.D",
+    "res": "5",
+    "visible": [
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "bWZdUqoj",
+  "layout": "차트패기",
+  "charts": [
+   {
+    "symbol": "BINANCE:ENAUSDT",
+    "res": "60",
+    "visible": [
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "CRYPTOCAP:USDT.D",
+    "res": "60",
+    "visible": [
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "S8ZRD8Rn",
+  "layout": "비트/알트 비교",
+  "charts": [
+   {
+    "symbol": "BINANCE:BTCUSDT",
+    "res": "15",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:SOLUSDT",
+    "res": "15",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:LINKUSDT",
+    "res": "15",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:ETHUSDT",
+    "res": "15",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "GBzu5it9",
+  "layout": "이더/알트 비교 카피",
+  "charts": [
+   {
+    "symbol": "BINANCE:ETHUSDT",
+    "res": "240",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:SOLUSDT",
+    "res": "240",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:LINKUSDT",
+    "res": "240",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   },
+   {
+    "symbol": "BINANCE:ENAUSDT",
+    "res": "240",
+    "visible": [
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "UaPIi57g",
+  "layout": "토탈 3",
+  "charts": [
+   {
+    "symbol": "CRYPTOCAP:TOTAL3",
+    "res": "240",
+    "visible": [
+     {
+      "name": "Bollinger Bands",
+      "script": "STD;Bollinger_Bands",
+      "inputs": {
+       "length": 20,
+       "Basis MA Type": "SMA",
+       "Source": "close",
+       "StdDev": 2,
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "FluidTrades - SMC Lite ",
+      "script": "PUB;d9468395db924b82bf9498ee0421f9e4",
+      "inputs": {
+       "Swing High/Low Length": 10,
+       "History To Keep": 20,
+       "Supply/Demand Box Width": 2.5,
+       "Show Zig Zag": false,
+       "Show Price Action Labels": false,
+       "Supply": 1549999849,
+       "Outline": 1090519039,
+       "Demand": 1308622592,
+       "BOS Label": 4294967295,
+       "POI Label": 4294967295,
+       "Price Action Label": 4282726966,
+       "Zig Zag": 4278190080
+      }
+     },
+     {
+      "name": "Volume Weighted Moving Average",
+      "script": "STD;VWMA",
+      "inputs": {
+       "Length": 100,
+       "Source": "close",
+       "Offset": 0,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 14,
+       "Source": "close",
+       "Offset": 0,
+       "Type": "None",
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Moving Average Simple",
+      "script": "STD;SMA",
+      "inputs": {
+       "Length": 5,
+       "Source": "close",
+       "Offset": 0,
+       "Method": "SMA",
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "RSI Divergence Indicator",
+      "script": "STD;Divergence%1Indicator",
+      "inputs": {
+       "RSI Period": 14,
+       "RSI Source": "close",
+       "Pivot Lookback Right": 5,
+       "Pivot Lookback Left": 5,
+       "Max of Lookback Range": 60,
+       "Min of Lookback Range": 5,
+       "Plot Bullish": true,
+       "Plot Hidden Bullish": false,
+       "Plot Bearish": true,
+       "Plot Hidden Bearish": false,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "layout_id": "163AKOP4",
+  "layout": "공부방 연습",
+  "charts": [
+   {
+    "symbol": "BATS:CMBT",
+    "res": "240",
+    "visible": [
+     {
+      "name": "Ichimoku Cloud",
+      "script": "STD;Ichimoku%1Cloud",
+      "inputs": {
+       "Conversion Line Length": 9,
+       "Base Line Length": 26,
+       "Leading Span B Length": 52,
+       "Lagging Span": 26
+      }
+     },
+     {
+      "name": "Volume Profile Visible Range For All Accounts",
+      "script": "PUB;d019da302e2444aca829b4d0470f2742",
+      "inputs": {
+       "rows": 75,
+       "Width [bars]": 100,
+       "Position": "S_UD*",
+       "Color: Up": "#2962ff",
+       "Down": "#FFEB3B",
+       "Border": "rgba(0,0,0,0)",
+       "Up/Down separate": false,
+       "Show values": false,
+       "POC": true,
+       "in_9": "rgba(255,152,0,0.4)",
+       "chart.left_visible_bar_time": 1782826200000,
+       "chart.right_visible_bar_time": 1796668200000
+      }
+     },
+     {
+      "name": "EMA 7/20/30/50/100/200",
+      "script": "USER;22e80cae3ff94952b90dea5f50d92e09",
+      "inputs": {
+       "소스": "close",
+       "EMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200
+      }
+     },
+     {
+      "name": "SMA 7/20/30/50/100/200 + VWMA 100",
+      "script": "USER;5580628027d54c60b0a70a6c88f6205b",
+      "inputs": {
+       "소스": "close",
+       "SMA": true,
+       "in_2": 7,
+       "in_4": 20,
+       "in_6": 30,
+       "in_8": 50,
+       "in_10": 100,
+       "in_12": 200,
+       "VWMA": true,
+       "in_14": 100
+      }
+     },
+     {
+      "name": "Volume",
+      "script": "Volume@tv-basicstudies",
+      "inputs": {
+       "MA Length": 20,
+       "Color based on previous close": false
+      }
+     },
+     {
+      "name": "Relative Strength Index",
+      "script": "STD;RSI",
+      "inputs": {
+       "RSI Length": 14,
+       "Source": "close",
+       "Calculate Divergence": false,
+       "Type": "SMA",
+       "Length": 14,
+       "BB StdDev": 2,
+       "Timeframe": "",
+       "Wait for timeframe closes": true
+      }
+     }
+    ]
+   }
+  ]
+ }
+]

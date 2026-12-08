@@ -1,0 +1,20 @@
+//@version=6
+indicator("SMA 7/20/30/50/100/200 + VWMA 100", shorttitle = "MA", overlay = true)
+
+src = input.source(close, "소스")
+
+show7   = input.bool(false, "SMA",  inline = "a"), len7   = input.int(7,   "", inline = "a")
+show20  = input.bool(false, "SMA",  inline = "b"), len20  = input.int(20,  "", inline = "b")
+show30  = input.bool(false, "SMA",  inline = "c"), len30  = input.int(30,  "", inline = "c")
+show50  = input.bool(true,  "SMA",  inline = "d"), len50  = input.int(50,  "", inline = "d")
+show100 = input.bool(false, "SMA",  inline = "e"), len100 = input.int(100, "", inline = "e")
+show200 = input.bool(true,  "SMA",  inline = "f"), len200 = input.int(200, "", inline = "f")
+showVW  = input.bool(true,  "VWMA", inline = "g"), lenVW  = input.int(100, "", inline = "g")
+
+plot(show7   ? ta.sma(src, len7)    : na, "SMA 7",    color = #FF9800, linewidth = 2)
+plot(show20  ? ta.sma(src, len20)   : na, "SMA 20",   color = #FFEB3B, linewidth = 2)
+plot(show30  ? ta.sma(src, len30)   : na, "SMA 30",   color = #4CAF50, linewidth = 2)
+plot(show50  ? ta.sma(src, len50)   : na, "SMA 50",   color = #4CAF50, linewidth = 2)
+plot(show100 ? ta.sma(src, len100)  : na, "SMA 100",  color = #673AB7, linewidth = 2)
+plot(show200 ? ta.sma(src, len200)  : na, "SMA 200",  color = #F23645, linewidth = 2)
+plot(showVW  ? ta.vwma(src, lenVW)  : na, "VWMA 100", color = #B8B8B8, linewidth = 3, linestyle = plot.linestyle_dotted)

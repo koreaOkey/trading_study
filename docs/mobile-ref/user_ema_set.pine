@@ -1,0 +1,18 @@
+//@version=6
+indicator("EMA 7/20/30/50/100/200", shorttitle = "EMA", overlay = true)
+
+src = input.source(close, "소스")
+
+show7   = input.bool(false, "EMA", inline = "a"), len7   = input.int(7,   "", inline = "a")
+show20  = input.bool(false, "EMA", inline = "b"), len20  = input.int(20,  "", inline = "b")
+show30  = input.bool(false, "EMA", inline = "c"), len30  = input.int(30,  "", inline = "c")
+show50  = input.bool(true,  "EMA", inline = "d"), len50  = input.int(50,  "", inline = "d")
+show100 = input.bool(false, "EMA", inline = "e"), len100 = input.int(100, "", inline = "e")
+show200 = input.bool(true,  "EMA", inline = "f"), len200 = input.int(200, "", inline = "f")
+
+plot(show7   ? ta.ema(src, len7)   : na, "EMA 7",   color = #FF9800, linewidth = 2, linestyle = plot.linestyle_dashed)
+plot(show20  ? ta.ema(src, len20)  : na, "EMA 20",  color = #FFEB3B, linewidth = 2, linestyle = plot.linestyle_dashed)
+plot(show30  ? ta.ema(src, len30)  : na, "EMA 30",  color = #4CAF50, linewidth = 2, linestyle = plot.linestyle_dashed)
+plot(show50  ? ta.ema(src, len50)  : na, "EMA 50",  color = #4CAF50, linewidth = 2, linestyle = plot.linestyle_dashed)
+plot(show100 ? ta.ema(src, len100) : na, "EMA 100", color = #673AB7, linewidth = 2, linestyle = plot.linestyle_dashed)
+plot(show200 ? ta.ema(src, len200) : na, "EMA 200", color = #F23645, linewidth = 2, linestyle = plot.linestyle_dashed)

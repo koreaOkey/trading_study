@@ -1,0 +1,963 @@
+<title>공부방 모바일</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: 한 줄 문서(최대 960px) 안에 기기 목업 띠 하나. 차트 색은 국장 관례(상승 빨강·하락 파랑), 강조색은 리플레이 커서의 호박색 */
+:root{
+  --bg:#F1F2F4; --surface:#FFFFFF; --ink:#151A24; --muted:#5B6371; --line:#D8DCE3;
+  --accent:#B8611A; --accent-soft:#F7E6D4; --accent-ink:#7A3D0B;
+  --up:#D13B3B; --down:#2A66CF; --ok:#2F7D53; --bad:#B83232; --warn:#9A6A12;
+  --device:#20242C; --screen:#FFFFFF; --chip:#EEF0F3; --hatch:#D9DDE4; --hatch-bg:#F6F7F9;
+  --f-body:"IBM Plex Sans KR",-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;
+  --f-mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#11141A; --surface:#191D25; --ink:#E6E9EF; --muted:#9BA3B1; --line:#2B313C;
+  --accent:#E59443; --accent-soft:#3A2816; --accent-ink:#F3C08A;
+  --up:#F0615F; --down:#5E97F4; --ok:#5DBB86; --bad:#EE6B6B; --warn:#E0B35A;
+  --device:#05070A; --screen:#151921; --chip:#232934; --hatch:#2C333F; --hatch-bg:#181C24; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#11141A; --surface:#191D25; --ink:#E6E9EF; --muted:#9BA3B1; --line:#2B313C;
+  --accent:#E59443; --accent-soft:#3A2816; --accent-ink:#F3C08A;
+  --up:#F0615F; --down:#5E97F4; --ok:#5DBB86; --bad:#EE6B6B; --warn:#E0B35A;
+  --device:#05070A; --screen:#151921; --chip:#232934; --hatch:#2C333F; --hatch-bg:#181C24; color-scheme:dark}
+
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.65;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:40px 72px}
+.wrap{max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:56px}
+.prose{max-width:68ch}
+h1,h2,h3{text-wrap:balance;line-height:1.3;margin:0}
+h1{font-size:clamp(26px,4vw,34px);font-weight:700;letter-spacing:-.01em}
+h2{font-size:21px;font-weight:700}
+h3{font-size:16px;font-weight:600}
+p{margin:0}
+.eyebrow{font-family:var(--f-mono);font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent-ink)}
+.muted{color:var(--muted)}
+.mono,.num{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+section{display:flex;flex-direction:column;gap:18px;min-width:0}
+header.top{display:flex;flex-direction:column;gap:14px}
+.meta{font-size:13px;color:var(--muted);font-family:var(--f-mono)}
+
+/* 결론 */
+.verdict{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--ok);border-radius:10px;padding:20px 22px}
+.verdict .tag{font-family:var(--f-mono);font-size:13px;font-weight:600;color:var(--ok);padding-top:2px;white-space:nowrap}
+.verdict p{min-width:0}
+.verdict ul{margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
+@media (max-width:560px){.verdict{grid-template-columns:1fr}}
+
+/* 비교 표 */
+.tablebox{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-size:13px;color:var(--muted);background:var(--chip)}
+tr:last-child td{border-bottom:0}
+td.num,th.num{text-align:right;white-space:nowrap}
+.meter{display:inline-block;width:72px;height:6px;border-radius:3px;background:var(--chip);vertical-align:middle;margin-left:8px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--ok)}
+.meter i.low{background:var(--warn)}
+
+/* 흐름 */
+.flows{display:flex;flex-direction:column;gap:14px}
+.flow{display:grid;grid-template-columns:72px 1fr;gap:14px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+.flow .lab{font-family:var(--f-mono);font-size:12px;color:var(--muted)}
+.chain{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.node{border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:var(--bg);font-size:14px;line-height:1.4}
+.node b{display:block;font-weight:600}
+.node small{color:var(--muted);font-size:12px}
+.node.hl{border-color:var(--accent);background:var(--accent-soft)}
+.arrow{font-family:var(--f-mono);color:var(--muted);font-size:13px;white-space:nowrap}
+@media (max-width:560px){.flow{grid-template-columns:1fr}.chain{flex-direction:column;align-items:stretch}.arrow{text-align:center}}
+
+.rules{counter-reset:r;list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.rules li{counter-increment:r;display:grid;grid-template-columns:28px 1fr;gap:10px}
+.rules li::before{content:counter(r);font-family:var(--f-mono);font-size:13px;font-weight:600;color:var(--accent-ink);background:var(--accent-soft);border-radius:6px;height:24px;display:grid;place-items:center}
+
+/* 기기 목업 */
+.devices{display:flex;flex-wrap:wrap;gap:28px;justify-content:center}
+.devcap{display:flex;flex-direction:column;gap:10px;align-items:center;width:276px}
+.devcap p{font-size:13px;color:var(--muted);text-align:center}
+.phone{width:276px;height:572px;border:10px solid var(--device);border-radius:38px;background:var(--screen);overflow:hidden;display:flex;flex-direction:column;position:relative;font-size:12px;line-height:1.4}
+.phone::before{content:"";position:absolute;top:6px;left:50%;transform:translateX(-50%);width:76px;height:20px;border-radius:12px;background:var(--device);z-index:2}
+.scr-top{padding:34px 14px 8px;display:flex;justify-content:space-between;align-items:baseline;gap:8px;border-bottom:1px solid var(--line)}
+.scr-top b{font-size:13px}
+.scr-top .mono{font-size:11px;color:var(--muted)}
+.pill{font-family:var(--f-mono);font-size:10.5px;padding:2px 7px;border-radius:99px;background:var(--chip);color:var(--muted);white-space:nowrap}
+.pill.acc{background:var(--accent-soft);color:var(--accent-ink)}
+.chart{display:block;width:100%;height:auto}
+.tfbar{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--line)}
+.tfbar span{font-family:var(--f-mono);font-size:10.5px;padding:2px 7px;border-radius:5px;color:var(--muted)}
+.tfbar span.on{background:var(--ink);color:var(--screen)}
+.sheet{flex:1;padding:10px 12px 12px;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);background:var(--surface);overflow:hidden}
+.row{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.seg{display:flex;gap:4px}
+.seg span{font-size:11px;padding:3px 9px;border-radius:6px;background:var(--chip);color:var(--muted)}
+.seg span.on{background:var(--ink);color:var(--screen);font-weight:600}
+.k{font-size:11px;color:var(--muted)}
+.plan-lines{display:flex;flex-direction:column;gap:3px;font-family:var(--f-mono);font-size:11px}
+.plan-lines div{display:flex;justify-content:space-between;padding:3px 8px;border-radius:5px;background:var(--chip)}
+.plan-lines .st{color:var(--warn)} .plan-lines .tg{color:var(--down)}
+.hint{font-size:10.5px;color:var(--accent-ink)}
+.btn{font-family:var(--f-body);font-size:12px;font-weight:600;border-radius:9px;padding:8px 0;text-align:center;background:var(--chip);color:var(--ink)}
+.btn.pri{background:var(--accent);color:var(--screen)}
+.btn.buy{background:var(--up);color:var(--screen)}
+.btn.sell{background:var(--down);color:var(--screen)}
+.btns{display:grid;gap:6px}
+.pos{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-family:var(--f-mono);font-size:10.5px}
+.pos div{display:flex;flex-direction:column;background:var(--chip);border-radius:6px;padding:4px 6px}
+.pos div span{color:var(--muted);font-family:var(--f-body);font-size:9.5px}
+.orders{font-family:var(--f-mono);font-size:10.5px;display:flex;flex-direction:column;gap:2px}
+.orders div{display:flex;justify-content:space-between;color:var(--muted)}
+.score{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.score div{background:var(--chip);border-radius:7px;padding:5px 8px;display:flex;flex-direction:column}
+.score div span{font-size:9.5px;color:var(--muted)}
+.score div b{font-family:var(--f-mono);font-size:14px;font-weight:600}
+.pos-up{color:var(--up)} .neg{color:var(--down)} .okc{color:var(--ok)} .badc{color:var(--bad)}
+
+.tabletwrap{overflow-x:auto;padding-bottom:6px}
+.tablet{min-width:660px;max-width:860px;margin:0 auto;border:12px solid var(--device);border-radius:26px;background:var(--screen);display:grid;grid-template-columns:1fr 210px;grid-template-rows:auto 1fr auto;font-size:12px;line-height:1.4;overflow:hidden}
+.tablet .scr-top{grid-column:1/3;padding:10px 14px}
+.tablet .left{border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0}
+.tablet .right{padding:10px 12px;display:flex;flex-direction:column;gap:10px;background:var(--surface)}
+.tablet .right h4{margin:0;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+.tablet .toolbar{grid-column:1/3;border-top:1px solid var(--line);padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:var(--surface)}
+.tablet .toolbar .btn{padding:6px 12px}
+.tablet .toolbar .sp{flex:1}
+
+/* 단계 */
+.phases{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.phase{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.phase .when{font-family:var(--f-mono);font-size:12px;color:var(--accent-ink)}
+.phase ul{margin:0;padding-left:18px;font-size:14px;display:flex;flex-direction:column;gap:3px}
+
+/* 결정 */
+.decisions{display:flex;flex-direction:column;gap:10px}
+.dec{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:start}
+.dec .rec{font-family:var(--f-mono);font-size:12px;background:var(--accent-soft);color:var(--accent-ink);border-radius:6px;padding:3px 8px;white-space:nowrap}
+.dec p{grid-column:1/3;font-size:14px;color:var(--muted)}
+@media (max-width:560px){.dec{grid-template-columns:1fr}.dec .rec{justify-self:start}}
+
+ul.plain{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+@media (max-width:720px){.cols{grid-template-columns:1fr}}
+.cols>div{min-width:0;display:flex;flex-direction:column;gap:10px}
+footer{font-size:13px;color:var(--muted);border-top:1px solid var(--line);padding-top:16px}
+
+/* 차트 SVG */
+.c-up{fill:var(--up);stroke:var(--up)} .c-down{fill:var(--down);stroke:var(--down)}
+.c-grid{stroke:var(--line);stroke-width:.5}
+.c-ax{fill:var(--muted);font-family:var(--f-mono);font-size:7px}
+.c-hatch-bg{fill:var(--hatch-bg)} .c-hatch{stroke:var(--hatch);stroke-width:2}
+.c-future{fill:var(--muted);font-size:7.5px;font-family:var(--f-body)}
+.c-cursor{stroke:var(--accent);stroke-width:1;stroke-dasharray:3 2}
+.c-curlab{fill:var(--accent)} .c-curtxt{fill:var(--screen);font-family:var(--f-mono);font-size:7px}
+.l-entry{stroke:var(--up);stroke-width:.8;stroke-dasharray:4 3}
+.l-stop{stroke:var(--warn);stroke-width:.8;stroke-dasharray:4 3}
+.l-target{stroke:var(--down);stroke-width:.8;stroke-dasharray:4 3}
+.lb-entry{fill:var(--up)} .lb-stop{fill:var(--warn)} .lb-target{fill:var(--down)}
+.lb-txt{fill:var(--screen);font-family:var(--f-mono);font-size:6.5px}
+.m-buy{fill:var(--up)} .m-sell{fill:var(--down)}
+@media (prefers-reduced-motion:no-preference){.c-cursor{animation:blink 1.6s ease-in-out infinite}@keyframes blink{50%{opacity:.35}}}
+
+/* 끌기 주문 데모 */
+[hidden]{display:none!important}
+.demo{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px;max-width:780px;min-width:0}
+.demo-head{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;font-size:14px}
+.demo-head .muted{font-size:12.5px}
+.demo-top{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.stat{background:var(--chip);border-radius:8px;padding:6px 10px;display:flex;flex-direction:column;font-family:var(--f-mono);font-variant-numeric:tabular-nums;font-size:14px;min-width:0}
+.stat span{font-family:var(--f-body);font-size:11px;color:var(--muted)}
+.demo-chart{position:relative;height:380px;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:var(--screen)}
+@media (max-width:560px){.demo-chart{height:340px}}
+.d-future{position:absolute;top:0;bottom:28px;z-index:2;pointer-events:none;background:repeating-linear-gradient(45deg,var(--hatch-bg) 0 5px,var(--hatch) 5px 7px);opacity:.8;display:grid;place-items:start center}
+.d-future span{margin-top:8px;font-size:11px;color:var(--muted);background:var(--screen);padding:2px 6px;border-radius:4px;white-space:nowrap}
+.d-layer{position:absolute;inset:0;z-index:3;pointer-events:none}
+.d-h{position:absolute;left:0;height:28px;transform:translateY(-50%);pointer-events:auto;touch-action:none;cursor:ns-resize;display:flex;align-items:center;justify-content:flex-end}
+.d-h .chip{margin-right:6px;display:inline-flex;align-items:center;gap:6px;font-family:var(--f-mono);font-size:11.5px;padding:3px 4px 3px 8px;border-radius:6px;color:var(--screen);user-select:none;-webkit-user-select:none;white-space:nowrap}
+.d-h.stop .chip{padding-right:8px}
+.d-h.buy .chip{background:var(--up)} .d-h.sell .chip{background:var(--down)} .d-h.stop .chip{background:var(--warn)}
+.d-h.on .chip{outline:2px solid var(--accent);outline-offset:2px}
+.d-h .x{border:0;background:color-mix(in srgb,var(--screen) 25%,transparent);color:var(--screen);border-radius:4px;width:24px;height:20px;font-size:13px;line-height:1;cursor:pointer;padding:0}
+.d-bubble{position:absolute;z-index:4;pointer-events:none;background:var(--ink);color:var(--screen);font-size:12px;padding:6px 10px;border-radius:8px;white-space:nowrap}
+.d-bubble.fill{background:var(--accent);color:var(--screen);font-weight:600}
+.demo-ctl{display:flex;flex-wrap:wrap;gap:6px}
+.dbtn{font-family:var(--f-body);font-size:14px;font-weight:600;border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:9px;padding:8px 14px;cursor:pointer;min-height:42px}
+.dbtn.pri{background:var(--accent);border-color:var(--accent);color:var(--screen)}
+.dbtn:focus-visible,.d-h .x:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.d-log{list-style:none;margin:0;padding:0;font-family:var(--f-mono);font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:2px;min-height:6.5em}
+.d-log li:first-child{color:var(--ink)}
+.d-try{font-size:13px}
+.ok-t{color:var(--ok);font-weight:600} .bad-t{color:var(--bad);font-weight:600}
+.d-fail{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);z-index:5;margin:0;padding:16px;text-align:center}
+</style>
+
+<div class="wrap">
+
+<header class="top">
+  <span class="eyebrow">기획 · 검토 · 2026-12-08 · 4판</span>
+  <h1>공부방 모바일: 휴대폰·아이패드에서 하는 리플레이 매매 연습</h1>
+  <p class="prose muted">공부방은 지금 맥북 Chrome의 TradingView 리플레이 위에서만 돌아간다. 휴대폰과 아이패드에서도 같은 연습을 하고, 리플레이 시점까지의 봉만 받아 오게 만들 수 있는지 코드와 spark 데이터를 직접 확인하고 정리했다. 2판에서 차트의 주문선을 끌어 매매하는 방식(OKX 웹처럼)과 비트코인·이더리움·솔라나를 더했다. 3판에서 지금 TradingView 레이아웃에 켜 둔 지표를 그대로 넣을 수 있는지 확인했다.</p>
+  <span class="meta">근거: spark ~/tradingview-fractal-replay-journal (c302b5c) · docs/practice-replay.md · trading-ta-knowledge out/toss_1m_cache 실측</span>
+</header>
+
+<section>
+  <div class="verdict">
+    <span class="tag">가능</span>
+    <div>
+      <p><b>TradingView를 휴대폰으로 옮기는 방식은 막혀 있다. spark가 과거 봉을 들고 있다가 지금 시각까지만 잘라 보내는 자체 리플레이 차트로 만들면 된다.</b> 폰·아이패드 브라우저에서 열고 홈 화면에 추가해 앱처럼 쓴다.</p>
+      <ul>
+        <li>미래 봉은 서버 밖으로 나가지 않는다. 요청한 "리플레이 시점까지 로딩된 차트만 보이는" 상태가 설계상 보장된다.</li>
+        <li>체결 엔진·채점·문제 모음·통계는 이미 서버에 있어서 그대로 쓴다. 새로 만드는 것은 봉 공급기, 서버 커서 API, 모바일 화면이다.</li>
+        <li>데이터도 이미 있다. 토스 1분봉 캐시로 <span class="num">국장 단타 문제 94%</span>를 바로 낼 수 있고, 스윙은 Yahoo 일봉으로 전부 된다. 미장 단타는 백필을 늘려야 한다.</li>
+        <li>차트에서 주문선을 끌어 매매하는 방식도 된다. 엔진에 "지정가 걸기·옮기기" 의도 두 개만 더하면 되고, <a href="#drag">아래 데모</a>에서 폰으로 직접 끌어 볼 수 있다.</li>
+        <li>비트코인·이더리움·솔라나는 바이낸스 현물 1분봉(BTC·ETH 2017-08~, SOL 2020-08~)을 spark에서 받을 수 있다. 다만 세 종목뿐이라 문제가 단타 312개·스윙 282개로 적다.</li>
+        <li>지금 TradingView에 켜 둔 지표도 넣을 수 있다. 이평·VWMA·RSI·일목·거래량은 같은 봉으로 계산하면 TradingView 값과 똑같이 나왔다. 거래량 프로필은 원본이 비공개라 새로 만들고, SMC Lite·RSI 다이버전스는 원본을 받아 옮긴다(<a href="#indicators">지표 항목</a>).</li>
+        <li>개발은 대략 11~14일(Claude 작업 기준, 1차 지표 포함)이다. SMC·다이버전스는 2차로 2~3일 더 든다. 미장 백필은 그동안 spark에서 1주 정도 돈다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">왜 TradingView를 그대로 못 쓰나</span>
+  <h2>지금 구조로는 폰에서 막히는 세 곳</h2>
+  <div class="tablebox"><table>
+    <thead><tr><th>막히는 곳</th><th>이유</th></tr></thead>
+    <tbody>
+      <tr><td>Chrome 확장</td><td>공부방은 확장이 TradingView 페이지 안의 <span class="mono">TradingViewApi.replayApi()</span>·<span class="mono">exportData()</span>를 직접 조작한다. 아이폰과 안드로이드 Chrome은 확장을 못 단다. 아이패드 Safari 웹 확장은 가능하지만 Xcode 빌드와 서명이 필요하고, TradingView 내부 API가 Safari에서도 같은지 확인되지 않았다. 폰은 여전히 안 된다.</td></tr>
+      <tr><td>미래 봉이 이미 브라우저에 있음</td><td>TradingView 리플레이는 데이터를 받아 둔 채 가리는 방식이다. 리플레이를 끄거나 실수로 다른 화면을 보면 결과가 보인다. 공부방이 무결성 검사(<span class="mono">time_jump_forward</span> 등 5가지)를 따로 두는 이유다.</td></tr>
+      <tr><td>TradingView 앱</td><td>앱에도 리플레이는 있지만 봉을 읽어 올 통로가 없어 체결·채점과 연결할 수 없다.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <span class="eyebrow">제안 구조</span>
+  <h2>서버 리플레이: 시각을 서버가 쥔다</h2>
+  <div class="flows">
+    <div class="flow">
+      <span class="lab">지금</span>
+      <div class="chain">
+        <div class="node"><b>맥북 Chrome</b><small>TradingView 리플레이 + 확장</small></div>
+        <span class="arrow">화면의 봉을 읽어 올림 →</span>
+        <div class="node"><b>spark 공부방 백엔드</b><small>체결 엔진 · 채점 · 통계</small></div>
+      </div>
+    </div>
+    <div class="flow">
+      <span class="lab">추가</span>
+      <div class="chain">
+        <div class="node hl"><b>아이폰 · 아이패드</b><small>웹앱 (홈 화면에 추가)</small></div>
+        <span class="arrow">⇄ 지금 시각까지의 봉만 ⇄</span>
+        <div class="node hl"><b>서버 리플레이</b><small>판마다 커서 · 봉 공급기</small></div>
+        <span class="arrow">←</span>
+        <div class="node"><b>봉 원본</b><small>토스 1분봉 캐시 · Yahoo 일봉</small></div>
+        <span class="arrow">→</span>
+        <div class="node"><b>같은 엔진 · 채점 · 통계</b><small>기존 코드 그대로</small></div>
+      </div>
+    </div>
+  </div>
+  <p class="prose muted">맥북 TradingView 방식은 그대로 둔다. 책상에서는 TradingView의 그리기 도구로, 밖에서는 폰으로 같은 문제 모음을 푼다.</p>
+
+  <h3>봉 공개 규칙</h3>
+  <ol class="rules prose">
+    <li><span>판마다 서버가 "지금 시각"(커서)을 쥔다. 화면에 내려가는 봉은 커서까지뿐이다.</span></li>
+    <li><span>[한 봉 ▶]을 누르면 서버가 커서를 판단 봉 하나만큼 옮기고 새 봉 하나만 보낸다. [자동]·[이 장 끝까지]도 서버가 옮긴다.</span></li>
+    <li><span>1시간·4시간봉으로 바꿔 보면, 진행 중인 큰 봉은 커서까지의 1분봉으로만 만든 미완성 봉이다. 큰 봉이 다 채워진 모양으로 미래를 흘리지 않는다.</span></li>
+    <li><span>채점용 1분봉과 다음 날 일봉은 판을 끝낼 때까지 보내지 않는다. 끝내면 복기용으로 평가 기간 끝까지 연다.</span></li>
+    <li><span>시각을 서버가 쥐므로 "잠그기 전 진행", "시간 건너뜀", "시간 되돌림" 같은 무결성 위반은 생길 수 없다. 남는 길은 다른 앱에서 종목을 찾아보는 것뿐이라 종목명·날짜 가림 옵션을 둔다.</span></li>
+  </ol>
+</section>
+
+<section>
+  <span class="eyebrow">화면 (예시 · 숫자는 가상)</span>
+  <h2>휴대폰 세 화면, 아이패드 한 화면</h2>
+  <div class="devices">
+    <div class="devcap">
+      <div class="phone" aria-label="휴대폰 화면 1: 계획 잠금">
+        <div class="scr-top"><b>새 판 · 단타 · 국장</b><span class="pill">D0 시가 전</span></div>
+        <div class="tfbar"><span>5분</span><span>15분</span><span class="on">1시간</span><span>4시간</span><span>일</span></div>
+        <svg class="chart" id="ch1" viewBox="0 0 256 150" role="img" aria-label="1시간봉 차트, D0 시가 전까지만 표시"></svg>
+        <div class="sheet">
+          <div class="row"><span class="k">큰 흐름</span><div class="seg"><span class="on">상승</span><span>하락</span><span>박스</span></div></div>
+          <div class="row"><span class="k">오늘 예상</span><div class="seg"><span class="on">오름</span><span>내림</span><span>박스</span></div></div>
+          <div class="row"><span class="k">계획</span><div class="seg"><span class="on">롱</span><span>숏</span><span>관망</span></div></div>
+          <div class="plan-lines">
+            <div><span>진입 1 · 60%</span><span>735</span></div>
+            <div><span>진입 2 · 40%</span><span>728</span></div>
+            <div class="st"><span>손절</span><span>719</span></div>
+            <div class="tg"><span>목표 1 · 50%</span><span>752</span></div>
+            <div class="tg"><span>목표 2 · 50%</span><span>766</span></div>
+          </div>
+          <span class="hint">차트를 길게 눌러 가격을 고르고 선을 끌어 고친다</span>
+          <div class="btns"><div class="btn pri">계획 잠금 → 매매 시작</div></div>
+        </div>
+      </div>
+      <p>계획 잠금. 차트는 큰 흐름 봉으로 D0 전날까지만 있다.</p>
+    </div>
+
+    <div class="devcap">
+      <div class="phone" aria-label="휴대폰 화면 2: 매매 중">
+        <div class="scr-top"><b>DB · 012030</b><span class="pill acc">D0 · 10:20</span></div>
+        <div class="tfbar"><span>1분</span><span class="on">5분</span><span>15분</span><span>1시간</span><span>4시간</span></div>
+        <svg class="chart" id="ch2" viewBox="0 0 256 178" role="img" aria-label="5분봉 차트, 커서 오른쪽은 아직 공개되지 않음"></svg>
+        <div class="sheet">
+          <div class="pos">
+            <div><span>보유</span>100%</div>
+            <div><span>평단</span>732.2</div>
+            <div><span>평가</span><b class="pos-up">+0.1R</b></div>
+            <div><span>실현</span>0.0R</div>
+          </div>
+          <div class="orders">
+            <div><span>목표 1 752 · 50%</span><span>대기</span></div>
+            <div><span>목표 2 766 · 50%</span><span>대기</span></div>
+            <div><span>손절 719 · 전체</span><span>대기</span></div>
+          </div>
+          <div class="btns" style="grid-template-columns:2fr 1fr 1fr"><div class="btn pri">한 봉 ▶</div><div class="btn">자동</div><div class="btn">장 끝</div></div>
+          <div class="row"><div class="seg"><span>25</span><span class="on">50</span><span>100%</span></div><span class="k">손절 이동</span></div>
+          <div class="btns" style="grid-template-columns:1fr 1fr"><div class="btn buy">매수</div><div class="btn sell">매도</div></div>
+        </div>
+      </div>
+      <p>매매 중. 커서 오른쪽 빗금 구간은 폰에 없는 데이터다.</p>
+    </div>
+
+    <div class="devcap">
+      <div class="phone" aria-label="휴대폰 화면 3: 채점과 복기">
+        <div class="scr-top"><b>채점 · DB 2022-09-26</b><span class="pill">D0~D2</span></div>
+        <div class="tfbar"><span>1분</span><span class="on">5분</span><span>15분</span><span>1시간</span></div>
+        <svg class="chart" id="ch3" viewBox="0 0 256 150" role="img" aria-label="판이 끝난 뒤 전체를 연 복기 차트와 체결 표시"></svg>
+        <div class="sheet">
+          <div class="score">
+            <div><span>실제</span><b class="pos-up">+1.1R</b></div>
+            <div><span>계획대로였다면</span><b class="pos-up">+1.6R</b></div>
+            <div><span>계획 대비</span><b class="neg">−0.5R</b></div>
+            <div><span>계획 준수</span><b class="badc" style="font-size:12px">이탈 · 수동 매도 1</b></div>
+            <div><span>오늘 예상</span><b class="okc" style="font-size:12px">오름 ✓</b></div>
+            <div><span>운 (실력 아님)</span><b style="font-size:12px">무작위 68%</b></div>
+          </div>
+          <div class="btns" style="grid-template-columns:1fr 1fr"><div class="btn">복기 메모</div><div class="btn pri">새 문제</div></div>
+        </div>
+      </div>
+      <p>채점. 지금 확장의 채점표와 같은 항목이고, 끝난 판은 전체 봉을 연다.</p>
+    </div>
+  </div>
+
+  <div class="tabletwrap">
+    <div class="tablet" aria-label="아이패드 가로 화면">
+      <div class="scr-top"><b>DB · 012030 · 단타 · 평가 3거래일</b><span><span class="pill">종목 가림 끔</span> <span class="pill acc">D0 · 10:20</span></span></div>
+      <div class="left">
+        <div class="tfbar"><span>1분</span><span class="on">5분</span><span>15분</span><span>1시간</span><span>4시간</span><span>일</span><span style="margin-left:auto">이평 20 · VWMA 100 · 거래량</span></div>
+        <svg class="chart" id="ch4" viewBox="0 0 440 230" role="img" aria-label="아이패드 5분봉 차트"></svg>
+      </div>
+      <div class="right">
+        <div><h4>잠근 계획</h4>
+          <div class="plan-lines" style="margin-top:4px">
+            <div><span>큰 흐름 · 오늘</span><span>상승 · 오름</span></div>
+            <div><span>진입 735 / 728</span><span>60 / 40%</span></div>
+            <div class="st"><span>손절</span><span>719</span></div>
+            <div class="tg"><span>목표 752 / 766</span><span>50 / 50%</span></div>
+          </div></div>
+        <div><h4>포지션</h4>
+          <div class="pos" style="grid-template-columns:1fr 1fr;margin-top:4px">
+            <div><span>보유 · 평단</span>100% · 732.2</div>
+            <div><span>평가 · 실현</span><b class="pos-up">+0.1R</b> · 0.0R</div>
+          </div></div>
+        <div><h4>대기 주문</h4>
+          <div class="orders" style="margin-top:4px">
+            <div><span>목표 1 752 · 50%</span><span>취소</span></div>
+            <div><span>목표 2 766 · 50%</span><span>취소</span></div>
+            <div><span>손절 719</span><span>이동</span></div>
+          </div></div>
+        <div><h4>최근 체결</h4>
+          <div class="orders" style="margin-top:4px">
+            <div><span>10:00 매수 728 · 40%</span><span>계획</span></div>
+            <div><span>09:35 매수 735 · 60%</span><span>계획</span></div>
+          </div></div>
+      </div>
+      <div class="toolbar">
+        <div class="btn pri">한 봉 ▶</div><div class="btn">자동 ⏯ 2×</div><div class="btn">이 장 끝까지</div><div class="btn">다음 장 시작</div>
+        <span class="sp"></span>
+        <div class="seg"><span>25</span><span class="on">50</span><span>100%</span></div>
+        <div class="btn buy">매수</div><div class="btn sell">매도</div><div class="btn">판 끝내기</div>
+      </div>
+    </div>
+  </div>
+  <p class="prose muted">아이패드는 지금 확장 패널 배치(차트 + 오른쪽 패널)를 거의 그대로 가져온다. 폰은 차트를 위에, 조작을 엄지가 닿는 아래쪽 시트에 둔다. 가로로 돌리면 차트만 크게 보이고 [한 봉 ▶] 버튼 하나가 떠 있는 모드로 바꾼다.</p>
+</section>
+
+<section id="drag">
+  <span class="eyebrow">차트에서 끌어서 주문 (OKX 방식)</span>
+  <h2>주문선을 끌어 현재가를 넘기면 체결된다</h2>
+  <p class="prose">롱 계획이면 매수선은 현재 봉 아래, 매도선은 위에 걸려 있다. 선을 끌어 옮기면 그 가격의 지정가 주문으로 바뀌고, 현재가를 넘겨서 놓으면 그 자리에서 바로 체결된다(지금 봉 종가). 숏 계획은 위아래가 반대다. 매수·매도 버튼은 선을 끌기 어려울 때를 위해 그대로 둔다.</p>
+
+  <div class="demo" id="demo">
+    <div class="demo-head"><b>직접 끌어 보기</b><span class="muted">예시 데이터 · 롱 계획 · 폰에서 열면 손가락으로 끈다</span></div>
+    <div class="demo-top">
+      <div class="stat"><span>보유</span><b id="d-pos">0%</b></div>
+      <div class="stat"><span>평단</span><b id="d-avg">—</b></div>
+      <div class="stat"><span>평가</span><b id="d-ur">0.0R</b></div>
+      <div class="stat"><span>실현</span><b id="d-rr">0.0R</b></div>
+    </div>
+    <div class="demo-chart" id="d-chart">
+      <div class="d-future" id="d-future" hidden><span>아직 공개 안 됨</span></div>
+      <div class="d-layer" id="d-layer"></div>
+      <div class="d-bubble" id="d-bubble" hidden></div>
+      <p class="d-fail" id="d-fail" hidden>차트 라이브러리를 불러오지 못했다. 새로고침하면 다시 시도한다.</p>
+    </div>
+    <div class="demo-ctl">
+      <button type="button" id="d-step" class="dbtn pri">한 봉 ▶</button>
+      <button type="button" id="d-auto" class="dbtn">빨리 감기 ⏩</button>
+      <button type="button" id="d-addbuy" class="dbtn">+ 매수선</button>
+      <button type="button" id="d-addsell" class="dbtn">+ 매도선</button>
+      <button type="button" id="d-reset" class="dbtn">처음부터</button>
+    </div>
+    <ol class="d-log" id="d-log"></ol>
+    <p class="d-try muted">해 볼 것: 빨간 매수선 735를 위로 끌어 현재가를 넘겨 놓기 → 바로 매수. 그다음 [빨리 감기]를 누르면 다음 주문이 체결되는 순간 저절로 멈춘다. 파란 매도선을 아래로 끌어 현재가를 넘기기 → 바로 매도. 노란 손절선을 끌면 1R이 어떻게 바뀌는지 말풍선에 나온다.</p>
+  </div>
+
+  <div class="tablebox"><table>
+    <thead><tr><th>동작</th><th>결과</th><th>서버 기록</th></tr></thead>
+    <tbody>
+      <tr><td>매수선을 현재가 아래에서 옮김</td><td>지정가 매수 가격이 바뀐다. 다음 봉부터 저가가 닿으면 체결</td><td><span class="mono">move_order</span> (새로)</td></tr>
+      <tr><td>매수선을 현재가 위로 끌어 놓음</td><td>지금 봉 종가에 바로 매수</td><td><span class="mono">buy</span> (지금 있음)</td></tr>
+      <tr><td>매도선을 현재가 위에서 옮김</td><td>지정가 매도(목표) 가격이 바뀐다</td><td><span class="mono">move_order</span> (새로)</td></tr>
+      <tr><td>매도선을 현재가 아래로 끌어 놓음</td><td>지금 봉 종가에 바로 매도. 롱 계획에서 보유보다 많이는 안 판다</td><td><span class="mono">sell</span> (지금 있음)</td></tr>
+      <tr><td>손절선 끌기</td><td>손절 이동. 현재가 너머로는 안 넘어간다</td><td><span class="mono">move_stop</span> 넓힘·좁힘 (지금 있음)</td></tr>
+      <tr><td>차트 길게 누르기 → 매수선·매도선</td><td>그 가격에 새 지정가. 비중 칩 25·50·100%</td><td><span class="mono">place_limit</span> (새로)</td></tr>
+      <tr><td>선 라벨의 ×</td><td>주문 취소</td><td><span class="mono">cancel</span> (지금 있음)</td></tr>
+    </tbody>
+  </table></div>
+  <ul class="plain prose">
+    <li>끄는 동안 손가락 위에 말풍선이 뜬다. 지정가, 현재가와의 거리, 넘었으면 "놓으면 지금 매수 740"을 보여 준다. 넘긴 채로 원래 쪽으로 되돌리면 체결되지 않는다.</li>
+    <li>가격은 호가 단위로 맞춘다. 국장은 2023년 개편 호가표(2,000원 미만 1원 … 50만 원 이상 1,000원), 미장은 0.01달러, 코인은 거래소 틱이다.</li>
+    <li>선을 잡으면 자동 재생이 멈춘다. 리플레이라 끄는 동안 가격이 움직이지 않는다. 실거래와 다른 점이지만 연습에는 유리하다.</li>
+    <li>시각을 서버가 쥐니 1·5·15·60분 어느 봉을 보고 있어도 주문할 수 있다. 지금 확장의 "주문은 판단 봉일 때만" 제약이 없어진다.</li>
+    <li>채점의 계획 준수 판정에 "주문 옮김·새 지정가" 수를 더한다. 진입가를 옮긴 것도 계획 이탈로 센다.</li>
+    <li>Lightweight Charts에는 끌 수 있는 주문선이 없어서 위 데모처럼 터치 층을 직접 얹는다. 데모가 실제로 쓸 방식이다.</li>
+  </ul>
+
+  <h3 id="ff">매수 뒤 빨리 감기와 매도</h3>
+  <ol class="rules prose">
+    <li><span>매수가 체결되면 [빨리 감기]로 넘긴다. 주식은 [이 장 끝까지]·[다음 장 시작], 코인은 [+1시간]·[+4시간]으로 한 번에 넘길 수도 있다.</span></li>
+    <li><span>계획한 매도(목표)와 손절은 지정가로 걸려 있다. 빨리 감는 동안에도 서버가 1분봉마다 확인해 닿으면 체결한다. 계획대로만 할 거면 선을 건드릴 필요가 없다.</span></li>
+    <li><span>빨리 감기는 저절로 멈춘다. 기본은 "내 주문이 체결되면 멈춤"이다. "가격이 내 선 가까이(0.3 ATR) 오면 멈춤"과 "새 장이 열리면 멈춤"을 더 켤 수 있다. 서버가 조건이 될 때까지 한 번에 진행하고 멈춘 자리까지만 보내므로 폰이 느려지지 않는다.</span></li>
+    <li><span>멈춘 뒤 매도선을 끌어 올리면 목표가 바뀌고, 현재가 아래로 끌어 놓으면 바로 판다. 손절선을 올려 본전 손절이나 추적 손절로 바꿀 수도 있다. 선을 잡는 순간 빨리 감기는 멈춘다.</span></li>
+    <li><span>채점표에 "계획대로 뒀다면 몇 R"과 "실제 몇 R"이 나란히 나온다. 목표를 옮기거나 바로 판 것은 계획 이탈로 세고, 그 덕분에 R이 늘었는지 줄었는지가 차이로 보인다. 손절을 올리는(좁히는) 것은 지금 규칙대로 이탈로 세지 않는다.</span></li>
+  </ol>
+</section>
+
+<section>
+  <span class="eyebrow">데이터 확인 (12/8 실측)</span>
+  <h2>폰에 그릴 봉은 이미 spark에 있다</h2>
+  <div class="tablebox"><table>
+    <thead><tr><th>봉 원본</th><th>범위</th><th>쓰는 곳</th><th class="num">지금 낼 수 있는 문제</th></tr></thead>
+    <tbody>
+      <tr><td>토스 1분봉 · 국장</td><td>460종목, 2022-11-30 ~ 어제 (평일 18:30 갱신)</td><td>단타 1·5·15분, 큰 흐름 1·4시간</td><td class="num">2,878 / 3,065<span class="meter"><i style="width:94%"></i></span></td></tr>
+      <tr><td>토스 1분봉 · 미장</td><td>244종목, 대부분 2025-12 ~ (1년 백필 진행 중, 233/394)</td><td>단타</td><td class="num">252 / 2,432<span class="meter"><i class="low" style="width:10%"></i></span></td></tr>
+      <tr><td>Yahoo 일봉</td><td>915종목, 2003-06 ~</td><td>스윙 일봉 판단·채점</td><td class="num">20,904 / 20,904<span class="meter"><i style="width:100%"></i></span></td></tr>
+    </tbody>
+  </table></div>
+  <div class="cols">
+    <div>
+      <h3>빠지는 문제</h3>
+      <ul class="plain">
+        <li>국장 단타 187개: 캐시 시작 전(2022-09-26~11-29) 118개, 캐시에 없는 종목 71개.</li>
+        <li>미장 단타: 문제 모음 종목 430개 중 222개만 캐시에 있다. 3년 백필이면 D0 2023-12 이후 1,768개(73%), 4년이면 2,351개(97%)까지 된다. 토스가 미장 1분봉을 몇 년치 주는지는 확인이 필요하다(지금 가장 오래된 미장 봉은 2023-08).</li>
+        <li>스윙 60분 판단은 1분봉이 있는 종목·기간만 된다. 나머지는 일봉 판단으로 낸다.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>TradingView 봉과 맞는지</h3>
+      <ul class="plain">
+        <li>토스 1분봉은 끝 시각으로 찍혀 있다(09:01 = 09:00~09:01 봉). 1분 당겨 묶으면 맞는다.</li>
+        <li>삼성전자 4시간봉 2022-08~2025-03: 네 값 완전 일치 <span class="num">1,178/1,243 (95%)</span>, 0.3% 안 <span class="num">99.5%</span>. SK하이닉스도 같은 수준.</li>
+        <li>넥스트레이드 개장(2025-03-04) 뒤로는 완전 일치 73~79%, 0.3% 안 93~97%로 떨어진다. 토스가 KRX와 넥스트레이드를 합친 시세를 주는 것으로 보인다(추정).</li>
+        <li>셀트리온은 수정주가 기준이 달라 거의 안 맞는다(0.4~0.7% 배율 차이).</li>
+        <li>토스 캐시에는 08:01~20:00 빈 봉(거래량 0)이 채워져 있어 정규장만 골라 쓴다.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="prose muted">한 판의 차트·체결·채점을 모두 같은 원본으로 하니 점수는 일관된다. 다만 같은 문제를 맥북 TradingView로 풀면 가격이 조금 다를 수 있어서, 판 기록에 봉 원본(<span class="mono">price_source: toss_1m</span>)을 남겨 통계에서 나눠 볼 수 있게 한다.</p>
+</section>
+
+<section id="coin">
+  <span class="eyebrow">코인 (BTC · ETH · SOL)</span>
+  <h2>코인은 데이터가 충분하고, 문제 수가 적다</h2>
+  <div class="tablebox"><table>
+    <thead><tr><th></th><th class="num">BTC</th><th class="num">ETH</th><th class="num">SOL</th></tr></thead>
+    <tbody>
+      <tr><td>1분봉 시작 (바이낸스 USDT 현물)</td><td class="num">2017-08-17</td><td class="num">2017-08-17</td><td class="num">2020-08-11</td></tr>
+      <tr><td>단타 문제: 하루 범위 ≥ 2.5×ATR20 (지금 기준)</td><td class="num">130</td><td class="num">104</td><td class="num">78</td></tr>
+      <tr><td>단타 문제: 기준을 2.0×ATR20으로 낮추면</td><td class="num">241</td><td class="num">238</td><td class="num">159</td></tr>
+      <tr><td>스윙 셋업: 돌파 · 눌림목 · RSI(2)</td><td class="num">6 · 27 · 80</td><td class="num">2 · 29 · 76</td><td class="num">0 · 13 · 49</td></tr>
+    </tbody>
+  </table></div>
+  <p class="meta">12/8 spark에서 바이낸스 일봉을 받아 공부방의 출제 함수(atr_before, swing_backtest.detect)를 그대로 돌린 값. 국장 단타 3,065개, 스윙 20,904개와 비교하면 적다.</p>
+  <div class="cols">
+    <div>
+      <h3>데이터</h3>
+      <ul class="plain">
+        <li>trading-ta-knowledge 코인 피드와 같은 원천을 쓴다. 바이낸스 USDT 현물이 먼저이고 OKX 현물이 대체다(11/24 결정).</li>
+        <li>과거 1분봉은 바이낸스 월별 파일(data.binance.vision)로 한 번에 받는다. spark에서 API와 월별 파일이 둘 다 받아지는 것을 확인했다. 3종 합쳐 수백 MB~1GB, 1시간 안쪽으로 예상한다.</li>
+        <li>하루는 UTC 00:00~24:00, 곧 한국 시각 09:00~다음 날 09:00이다. 코인 피드의 일봉 마감과 같다.</li>
+        <li>실제 거래하는 OKX 무기한 선물과는 가격이 조금 다르다(베이시스). 한 판 안에서는 같은 원본이라 채점에는 영향이 없다.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>주식과 다른 점</h3>
+      <ul class="plain">
+        <li>장이 없다. [이 장 끝까지]·[다음 장 시작] 대신 [+1시간]·[+4시간]·[하루 끝까지]를 둔다. 장 사이 갭과 오버나잇 개념도 없고, 평가 기간 3일 = 72시간이다.</li>
+        <li>숏이 자연스럽다. 엔진은 이미 숏을 지원한다. 레버리지·수수료·펀딩비는 R 단위 채점이라 넣지 않는다.</li>
+        <li>가격이 날짜를 알려 준다. 비트코인이 16,000달러면 2022년 말이라는 걸 안다. 코인은 D0 시가를 100으로 바꿔 보여 주는 "가격 가림"을 기본으로 켜는 것을 추천한다.</li>
+        <li>종목이 셋뿐이라 큰 사건일(LUNA·FTX 폭락 등)은 기억날 수 있다. 같은 종목 60거래일 안 재출제 금지 규칙을 그대로 쓴다.</li>
+        <li>스윙 셋업은 주식 기준(박스 깊이·52주 위치)이라 코인에서 돌파가 거의 안 나온다. 코인 스윙은 눌림목·RSI(2) 위주가 된다.</li>
+        <li>맥북 TradingView 쪽은 확장의 정규장 창 로직이 24시간을 모른다. 코인은 1차에서 폰·아이패드 전용으로 한다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="indicators">
+  <span class="eyebrow">지금 쓰는 TradingView 지표 (12/8 Aside로 레이아웃 12개 확인)</span>
+  <h2>지표도 넣을 수 있다. 공개 공식은 TradingView 값과 똑같이 나온다</h2>
+  <p class="prose">맥북 Aside에 로그인된 TradingView에서 저장된 레이아웃 12개(차트 30개)를 열어 켜진 지표와 설정을 읽었다. 레이아웃은 바꾸거나 저장하지 않았다. 크게 두 묶음이다.</p>
+  <div class="cols">
+    <div>
+      <h3>주식 묶음</h3>
+      <p class="muted" style="font-size:13px">한개 차트 · 공부방 연습 · 3개짜리 레이아웃</p>
+      <ul class="plain">
+        <li>일목균형표 9·26·52·26</li>
+        <li>거래량 프로필(보이는 구간, 75칸, POC)</li>
+        <li>EMA 50·200 (점선, 초록·빨강) · SMA 50·200 (실선, 초록·빨강) · VWMA 100 (회색 점선)</li>
+        <li>아래 칸: 거래량 + 20 이평, RSI 14 + RSI의 14 SMA</li>
+      </ul>
+    </div>
+    <div>
+      <h3>코인 묶음</h3>
+      <p class="muted" style="font-size:13px">휴대폰용 추세 확인 · 비트/알트 비교 · 이더/알트 비교 등 9개</p>
+      <ul class="plain">
+        <li>SMA 3개(비트/알트 비교에서 50·200·400 확인) · VWMA 100</li>
+        <li>FluidTrades SMC Lite (스윙 10, 박스 2.5, 기록 20)</li>
+        <li>아래 칸: RSI 다이버전스 (14, 피벗 5·5, 범위 5~60), 일부 거래량</li>
+        <li>토탈 3만 볼린저 20·2, 2개 차트 비교·알트 상대 강도는 거래량 프로필 포함</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>지표별로 되는지</h3>
+  <div class="tablebox"><table>
+    <thead><tr><th>지표</th><th>원본</th><th>TradingView 값과 비교 (CMBT 4시간봉 300봉)</th><th>넣는 때</th></tr></thead>
+    <tbody>
+      <tr><td>SMA 50·200(·400)</td><td>공식 공개</td><td><span class="ok-t">완전 일치</span> (오차 0)</td><td>1차</td></tr>
+      <tr><td>VWMA 100</td><td>공식 공개</td><td><span class="ok-t">완전 일치</span> (오차 0)</td><td>1차</td></tr>
+      <tr><td>EMA 50·200</td><td>내 스크립트 "EMA 모음집" 원본 받음</td><td>EMA 50 오차 0.002%. EMA 200은 300봉만으로 계산하면 1.6% 어긋남. 앞쪽 봉을 600개 이상 넣고 계산해야 같아진다</td><td>1차</td></tr>
+      <tr><td>거래량 + 20 이평</td><td>공식 공개</td><td><span class="ok-t">완전 일치</span></td><td>1차</td></tr>
+      <tr><td>RSI 14 + 14 SMA</td><td>공식 공개</td><td><span class="ok-t">일치</span> (오차 0.000005%)</td><td>1차</td></tr>
+      <tr><td>일목균형표</td><td>공식 공개</td><td><span class="ok-t">완전 일치</span>. 선행스팬은 25봉 앞으로 밀어 그린다</td><td>1차</td></tr>
+      <tr><td>볼린저 밴드</td><td>공식 공개</td><td>SMA·표준편차라 같게 나올 것 (미비교)</td><td>1차</td></tr>
+      <tr><td>거래량 프로필 (Visible Range For All Accounts)</td><td><span class="bad-t">원본 비공개</span> (TradingView가 401로 거절)</td><td>같은 개념으로 새로 만든다. 1분봉으로 75칸을 채우니 값이 똑같지는 않고 더 촘촘하다</td><td>1차</td></tr>
+      <tr><td>RSI 다이버전스</td><td>TradingView 기본 지표, 원본 받음 (174줄)</td><td>옮긴 뒤 비교</td><td>2차</td></tr>
+      <tr><td>FluidTrades SMC Lite</td><td>공개 원본 받음 (308줄, MPL-2.0)</td><td>옮긴 뒤 비교. 미래 참조(lookahead)·상위 봉 호출 없음</td><td>2차</td></tr>
+      <tr><td>꺼져 있는 것: SMA200 전환 롱·② 비교용</td><td>내 전략, 원본 있음</td><td>모든 레이아웃에서 꺼져 있다</td><td>안 넣음</td></tr>
+      <tr><td>꺼져 있는 것: 양봉업자 공부방 출신·Hidden</td><td><span class="bad-t">원본 비공개</span></td><td>모든 레이아웃에서 꺼져 있다</td><td>안 넣음</td></tr>
+    </tbody>
+  </table></div>
+  <p class="meta">비교 방법: TradingView 차트 안에서 봉과 지표 값을 직접 읽고(내보내기는 막혀 있어 차트 내부 값을 읽음), 같은 봉으로 계산한 값과 봉마다 맞춰 봤다. 개발 때 이 검사를 종목·봉 단위를 늘려 자동으로 돌린다.</p>
+
+  <div class="cols">
+    <div>
+      <h3>폰에서 보이는 방식</h3>
+      <ul class="plain">
+        <li>지표 묶음 두 개로 시작한다. "주식 기본"은 한개 차트 구성, "코인 기본"은 직접 만들어 둔 "휴대폰용 추세 확인" 구성이다.</li>
+        <li><b>두 묶음 모두 EMA와 SMA를 켠다(12/8 결정).</b> EMA 50·200(점선), SMA 50·200, VWMA 100이고 코인은 SMA 400을 더한다. 7·20·30·100 길이는 칩으로 더 켤 수 있다.</li>
+        <li>지표마다 칩으로 켜고 끈다. 폰은 화면이 작아 일목·거래량 프로필은 칩 하나로 접을 수 있게 한다.</li>
+        <li>RSI·거래량은 아래 칸에 그린다. 아래 칸은 Lightweight Charts 5부터 되므로 데모의 4.2에서 5로 올린다.</li>
+        <li>색과 선 모양은 TradingView 설정을 그대로 따른다(EMA는 점선, VWMA는 회색 점선 등).</li>
+      </ul>
+    </div>
+    <div>
+      <h3>미래가 새지 않게</h3>
+      <ul class="plain">
+        <li>지표는 폰이 받은 봉, 곧 커서까지의 봉으로만 계산한다.</li>
+        <li>SMC 박스와 다이버전스 표시는 피벗이 확정된 뒤(10봉·5봉 뒤)에 그 자리에 생긴다. TradingView 리플레이와 같다.</li>
+        <li>일목 선행스팬은 이미 지난 값으로 25봉 앞에 그리는 것이라 빗금 구간에 구름이 보이는 게 정상이다.</li>
+        <li>EMA 200처럼 누적되는 지표는 서버가 D0 앞 봉을 넉넉히 보내 계산한다. 4시간봉 EMA 200을 맞추려면 국장 약 300거래일이 필요해서, 토스 캐시 기준으로 D0 2024-02 이후 문제는 완전히 같고 그 전 문제는 조금 다를 수 있다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <span class="eyebrow">무엇을 쓰고 무엇을 만드나</span>
+  <h2>서버는 대부분 그대로, 화면은 새로</h2>
+  <div class="tablebox"><table>
+    <thead><tr><th>부분</th><th>처리</th><th>내용</th></tr></thead>
+    <tbody>
+      <tr><td>문제 모음·출제</td><td>그대로</td><td><span class="mono">problem_bank_v2.json</span>, <span class="mono">problem_bank_swing_v1.json</span>, <span class="mono">pick_swing</span>. 봉 원본이 없는 문제만 걸러 낸다.</td></tr>
+      <tr><td>체결 엔진·채점</td><td>그대로</td><td><span class="mono">practice_engine.py</span>, <span class="mono">practice_scoring.py</span>, <span class="mono">practice_swing_scoring.py</span>. 지금도 봉을 받아 계산하는 구조라 봉을 확장 대신 서버가 넣어 주면 된다.</td></tr>
+      <tr><td>봉 공급기</td><td>새로</td><td>문제 하나 분량(큰 흐름 맥락 + D0~평가 끝)을 토스·Yahoo에서 꺼내 1분 당김, 정규장 거름, 5·15·60·240분·일봉 묶기. 커서 위치의 미완성 봉 만들기.</td></tr>
+      <tr><td>서버 커서 API</td><td>새로 (추가만)</td><td><span class="mono">POST /sessions {feed: "server"}</span>, <span class="mono">GET …/chart?res=5</span>(커서까지), <span class="mono">POST …/step {n | until: fill · near_line · session_end}</span>(조건이 될 때까지 서버가 진행하고 멈춘 자리까지만 보냄), 봉 없이 <span class="mono">…/finish</span>. 확장이 쓰는 기존 경로는 건드리지 않는다.</td></tr>
+      <tr><td>모바일 웹앱</td><td>새로</td><td>TradingView Lightweight Charts(Apache-2.0, TradingView 표기 필요)로 차트. 새 판·계획·매매·채점 네 화면. 판 상태는 서버에 있어서 앱을 닫았다 열어도 이어진다.</td></tr>
+      <tr><td>주문 의도</td><td>추가 2개</td><td><span class="mono">place_limit</span>(차트에서 새 지정가), <span class="mono">move_order</span>(지정가 옮기기). 현재가를 넘겨 놓는 체결은 지금의 <span class="mono">buy</span>·<span class="mono">sell</span>, 손절선 끌기는 <span class="mono">move_stop</span>을 그대로 쓴다. 계획 준수 판정에 옮김·새 지정가 수를 더한다.</td></tr>
+      <tr><td>코인</td><td>새로</td><td>바이낸스 1분봉 3종 저장, 24시간 창(<span class="mono">market: crypto</span>), 코인 문제 모음(단타·스윙), 가격 가림(D0 시가 = 100).</td></tr>
+      <tr><td>지표</td><td>새로</td><td>브라우저에서 커서까지의 봉으로 계산(TypeScript). 1차 SMA·EMA·VWMA·거래량·RSI·일목·볼린저·거래량 프로필, 2차 SMC Lite·RSI 다이버전스. 지표 묶음 2개(주식 기본·코인 기본). TradingView 값과 맞추는 자동 검사.</td></tr>
+      <tr><td>접속</td><td>설정</td><td>spark Tailscale 주소로만 연다(폰·아이패드에 Tailscale 앱 로그인). 지금 Funnel로 인터넷에 열린 <span class="mono">/sns</span>·<span class="mono">/retiree</span>와 달리 공개하지 않는다. 토큰 로그인 한 번.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <span class="eyebrow">단계</span>
+  <h2>순서와 기간 (Claude 작업 기준)</h2>
+  <div class="phases">
+    <div class="phase"><span class="when">0 · 반나절 + 백그라운드</span><h3>데이터 준비</h3><ul><li>미장 1분봉 백필 기간 늘리기 시작(토스, 약 1주)</li><li>코인 3종 1분봉 받기(바이낸스 월별 파일)</li><li>코인 문제 모음 만들기</li></ul></div>
+    <div class="phase"><span class="when">1 · 3~4일</span><h3>서버 리플레이</h3><ul><li>봉 공급기, 커서 API, 24시간 창</li><li>주문 의도 2개(place_limit·move_order)와 채점 반영</li><li>토스·바이낸스 봉으로 한 판씩 끝까지 돌려 채점 확인</li></ul></div>
+    <div class="phase"><span class="when">2 · 4~5일</span><h3>모바일 화면</h3><ul><li>끌기 주문 층(터치, 호가 맞춤, 말풍선)</li><li>단타 먼저, 이어서 스윙·코인</li></ul></div>
+    <div class="phase"><span class="when">2+ · 약 3일</span><h3>1차 지표</h3><ul><li>Lightweight Charts 5로 올려 아래 칸(RSI·거래량)</li><li>이평·VWMA·RSI·일목 구름·볼린저·거래량 프로필</li><li>TradingView 값과 맞추는 자동 검사</li></ul></div>
+    <div class="phase"><span class="when">3 · 반나절</span><h3>실기</h3><ul><li>아이폰·아이패드에서 국장·미장·코인 한 판씩</li><li>같은 문제를 맥북 TradingView로도 풀어 점수 차이 확인</li></ul></div>
+    <div class="phase"><span class="when">4 · 선택</span><h3>다음 후보</h3><ul><li>SMC Lite·RSI 다이버전스 옮기기(2~3일)</li><li>"TradingView 설정 가져오기"(오늘처럼 Aside로 레이아웃을 읽어 지표 묶음 갱신)</li><li>판단 저널을 폰으로</li><li>돌파 매수선(트리거), 평단선에서 끌어 손절·목표 만들기</li><li>맥북 TradingView에서 코인</li></ul></div>
+  </div>
+  <p class="prose muted">원본이 spark에 있으니 실제 작업은 spark의 trading-study 세션에 맡긴다. 서비스 재시작, push, Tailscale 설정 변경은 승인을 받고 한다.</p>
+</section>
+
+<section>
+  <span class="eyebrow">정할 것</span>
+  <h2>시작 전에 답이 필요한 아홉 가지</h2>
+  <div class="decisions">
+    <div class="dec"><h3>첫 범위</h3><span class="rec">추천: 매매 연습만</span><p>단타·스윙 매매 연습만 먼저 옮긴다. 판단 저널은 임의 종목·임의 날짜라 봉 원본이 없는 경우가 많고 hermes 리뷰 흐름까지 붙어서 다음 단계로 미룬다.</p></div>
+    <div class="dec"><h3>미장 단타 백필</h3><span class="rec">추천: 4년 시도</span><p>안 하면 미장 단타는 252문제만 나온다. 토스 요청 한도를 차트 에이전트·매일 갱신과 나눠 쓰니 밤 시간대 위주로 돌린다.</p></div>
+    <div class="dec"><h3>종목·날짜 가림</h3><span class="rec">추천: 선택 옵션</span><p>켜면 종목명·날짜를 숨기고 "D0 10:20"처럼만 보여 준다. 다른 앱에서 찾아보는 길을 막는다. 기본은 끔.</p></div>
+    <div class="dec"><h3>통계 합치기</h3><span class="rec">추천: 합치고 필터</span><p>폰 판과 맥북 판을 같은 누적 통계에 넣고 봉 원본(토스 / TradingView)으로 나눠 볼 수 있게 한다.</p></div>
+    <div class="dec"><h3>접속</h3><span class="rec">추천: Tailscale 전용</span><p>폰·아이패드에 Tailscale 앱이 로그인돼 있는지 확인이 필요하다. 인터넷 공개(Funnel)는 하지 않는다.</p></div>
+    <div class="dec"><h3>현재가 위 매수선(돌파 매수)</h3><span class="rec">추천: 2차</span><p>롱에서 현재가 위에 매수를 걸어 두고 뚫으면 사는 주문이다. OKX의 조건부(트리거) 주문에 해당한다. 위 규칙에서는 매수선을 현재가 위로 올리면 바로 체결되므로 종류를 따로 만들어야 한다. 스윙 돌파 셋업에는 쓸모가 있다.</p></div>
+    <div class="dec"><h3>코인 단타 문제 기준</h3><span class="rec">추천: 2.0×ATR</span><p>지금 기준(2.5×ATR20)이면 세 종목 합쳐 312개, 2.0으로 낮추면 638개다. 코인만 기준을 다르게 둔다.</p></div>
+    <div class="dec"><h3>코인 가격 가림</h3><span class="rec">추천: 코인은 기본 켬</span><p>가격 수준만 봐도 시기를 알 수 있어서 D0 시가를 100으로 바꿔 보여 준다. 주식은 기본 끔.</p></div>
+    <div class="dec"><h3>지표 1차 범위</h3><span class="rec">일부 정함</span><p>정함(12/8): 주식·코인 모두 EMA·SMA를 켠다. 남은 추천: 일목·거래량 프로필·거래량·RSI까지 1차에 넣고, 코인 레이아웃의 SMC Lite·RSI 다이버전스는 2차.</p></div>
+  </div>
+</section>
+
+<section>
+  <div class="cols">
+    <div>
+      <span class="eyebrow">위험 · 확인할 것</span>
+      <ul class="plain">
+        <li>넥스트레이드 이후 구간과 일부 종목은 TradingView와 가격이 조금 다르다. 같은 문제의 맥북 점수와 폰 점수를 그대로 비교하면 안 된다.</li>
+        <li>Lightweight Charts에는 그리기 도구가 없다. 1차는 가격선(진입·손절·목표)과 이평·VWMA·거래량만이다.</li>
+        <li>1분봉 안의 순서는 모른다. 지금처럼 한 봉이 손절과 목표를 둘 다 닿으면 손절 먼저로 본다.</li>
+        <li>토스 1분봉 캐시는 trading-ta-knowledge 소유다. 공부방은 읽기만 하고 경로는 설정값으로 둔다.</li>
+        <li>토스 API 데이터는 개인 연습용으로만 쓴다. 외부 공개 주소에 올리지 않는다.</li>
+        <li>끌기 주문은 Lightweight Charts에 없는 기능이라 터치 층을 직접 만든다. 작은 폰에서 선이 몰려 있으면 잘못 잡을 수 있어서 라벨을 크게 하고 겹치면 엇갈려 놓는다.</li>
+        <li>코인은 세 종목뿐이라 판이 쌓이면 같은 시기를 다시 만난다. 기억으로 맞히는 판이 섞일 수 있다.</li>
+        <li>거래량 프로필은 비공개 스크립트를 새로 만든 것이라 TradingView 화면과 모양이 조금 다르다. 토스 캐시가 짧은 2023년 국장 문제는 4시간봉 EMA 200이 조금 어긋날 수 있다.</li>
+        <li>TradingView에서 지표 설정을 바꾸면 폰 쪽은 자동으로 따라오지 않는다. 2차의 "설정 가져오기" 전까지는 지표 묶음을 손으로 맞춘다.</li>
+      </ul>
+    </div>
+    <div>
+      <span class="eyebrow">버린 대안</span>
+      <ul class="plain">
+        <li><b>아이패드 Safari용 확장 이식</b>: 폰은 여전히 안 되고, 서명·빌드 부담에 미래 봉이 브라우저에 있는 문제도 그대로다.</li>
+        <li><b>TradingView 앱 리플레이 + 폰 입력 화면</b>: 봉을 못 읽어 체결·채점이 안 된다.</li>
+        <li><b>폰에서 맥북 화면 원격 조작</b>: 작은 화면에 데스크톱 TradingView, 맥북이 깨어 있어야 한다.</li>
+        <li><b>TradingView Advanced Charts 라이브러리</b>: 그리기 도구는 풍부하지만 라이선스 신청·승인이 필요해 바로 쓸 수 없다. 그리기가 꼭 필요해지면 다시 본다.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<footer>예시 화면의 종목(DB, 2022-09-26)은 실제 단타 문제 모음에 있는 문제지만 차트와 숫자는 그림용으로 만든 것이다.</footer>
+</div>
+
+<script>
+(function(){
+  const NS="http://www.w3.org/2000/svg";
+  const el=(n,a,p)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e};
+  function rng(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296}}
+  // 키포인트 사이를 잇는 종가 경로 + 작은 흔들림
+  function pathBars(keys,n,seed,noise){
+    const r=rng(seed),out=[];let prev=keys[0][1];
+    for(let i=0;i<n;i++){
+      let a=keys[0],b=keys[keys.length-1];
+      for(let k=0;k<keys.length-1;k++){if(i>=keys[k][0]&&i<=keys[k+1][0]){a=keys[k];b=keys[k+1];break}}
+      const t=b[0]===a[0]?0:(i-a[0])/(b[0]-a[0]);
+      const c=a[1]+(b[1]-a[1])*t+(r()-.5)*noise*2;
+      const o=(a.gap&&i===a[0])?a[1]:prev+(r()-.5)*noise;
+      const h=Math.max(o,c)+r()*noise*.9, l=Math.min(o,c)-r()*noise*.9;
+      out.push({o,h,l,c});prev=c;
+    }
+    return out;
+  }
+  let uid=0;
+  function draw(svg,o){
+    const vb=svg.viewBox.baseVal,W=vb.width,H=vb.height,AX=30,PL=3,PT=8,PB=8,PW=W-AX-PL,PH=H-PT-PB;
+    const n=o.bars.length,rev=o.reveal??n;
+    let lo=Infinity,hi=-Infinity;
+    o.bars.forEach(b=>{lo=Math.min(lo,b.l);hi=Math.max(hi,b.h)});
+    (o.lines||[]).forEach(l=>{lo=Math.min(lo,l.p);hi=Math.max(hi,l.p)});
+    const pad=(hi-lo)*.06;lo-=pad;hi+=pad;
+    const y=p=>PT+(hi-p)/(hi-lo)*PH, slot=PW/n, x=i=>PL+(i+.5)*slot, bw=Math.max(1,slot*.62);
+    const id="h"+(uid++);
+    const defs=el("defs",{},svg),pat=el("pattern",{id,width:6,height:6,patternUnits:"userSpaceOnUse",patternTransform:"rotate(45)"},defs);
+    el("rect",{width:6,height:6,class:"c-hatch-bg"},pat);el("line",{x1:0,y1:0,x2:0,y2:6,class:"c-hatch"},pat);
+    // 격자 + 축
+    const step=o.tick||10, first=Math.ceil(lo/step)*step;
+    for(let p=first;p<=hi;p+=step){el("line",{x1:PL,x2:PL+PW,y1:y(p),y2:y(p),class:"c-grid"},svg);const t=el("text",{x:PL+PW+3,y:y(p)+2.4,class:"c-ax"},svg);t.textContent=p}
+    // 미래 빗금
+    if(rev<n){
+      const fx=PL+rev*slot;
+      el("rect",{x:fx,y:PT-4,width:PL+PW-fx,height:PH+8,fill:`url(#${id})`},svg);
+      const cx=fx+(PL+PW-fx)/2;
+      const t1=el("text",{x:cx,y:PT+PH/2-4,"text-anchor":"middle",class:"c-future"},svg);t1.textContent="아직 공개 안 됨";
+      const t2=el("text",{x:cx,y:PT+PH/2+6,"text-anchor":"middle",class:"c-future"},svg);t2.textContent="서버에만 있음";
+    }
+    // 봉
+    for(let i=0;i<Math.min(rev,n);i++){
+      const b=o.bars[i],cl=b.c>=b.o?"c-up":"c-down",g=el("g",{class:cl},svg);
+      el("line",{x1:x(i),x2:x(i),y1:y(b.h),y2:y(b.l),"stroke-width":.7},g);
+      const top=y(Math.max(b.o,b.c)),bot=y(Math.min(b.o,b.c));
+      el("rect",{x:x(i)-bw/2,y:top,width:bw,height:Math.max(.8,bot-top),"stroke-width":0},g);
+    }
+    // 가격선
+    (o.lines||[]).forEach(l=>{
+      el("line",{x1:PL,x2:PL+PW,y1:y(l.p),y2:y(l.p),class:"l-"+l.k},svg);
+      el("rect",{x:PL+PW+1,y:y(l.p)-4.5,width:AX-2,height:9,rx:2,class:"lb-"+l.k},svg);
+      const t=el("text",{x:PL+PW+3,y:y(l.p)+2.3,class:"lb-txt"},svg);t.textContent=l.p;
+    });
+    // 체결 표시
+    (o.marks||[]).forEach(m=>{
+      const mx=x(m.i),my=y(m.p);
+      const d=m.k==="buy"?`M${mx},${my+3} l-3.2,5 h6.4 z`:`M${mx},${my-3} l-3.2,-5 h6.4 z`;
+      el("path",{d,class:m.k==="buy"?"m-buy":"m-sell"},svg);
+    });
+    // 커서
+    if(o.cursor){
+      const cx=PL+rev*slot;
+      el("line",{x1:cx,x2:cx,y1:PT-4,y2:PT+PH+4,class:"c-cursor"},svg);
+      el("rect",{x:cx-14,y:0,width:28,height:9,rx:2,class:"c-curlab"},svg);
+      const t=el("text",{x:cx,y:6.6,"text-anchor":"middle",class:"c-curtxt"},svg);t.textContent=o.cursor;
+    }
+  }
+  // 5분봉: 전날 36봉 + D0 42봉 (10:20 커서 = D0 16봉째)
+  const keys5=[[0,722],[14,727],[24,724],[35,731],[36,739],[38,741],[43,734],[48,728],[51,733],[56,742],[62,752],[68,757],[74,754],[77,761]];
+  keys5[4].gap=true;
+  const b5=pathBars(keys5,78,7,1.6);window.__gbBars=b5;
+  const lines=[{p:735,k:"entry"},{p:728,k:"entry"},{p:719,k:"stop"},{p:752,k:"target"}];
+  // 1시간봉 맥락: 최근 40봉 완만한 상승
+  const b60=pathBars([[0,698],[10,709],[18,704],[28,718],[35,726],[39,731]],40,3,2.6).concat(pathBars([[0,739],[10,752]],11,5,2.6));
+  draw(document.getElementById("ch1"),{bars:b60,reveal:40,lines,cursor:"D0 시가",tick:20});
+  draw(document.getElementById("ch2"),{bars:b5,reveal:52,lines,cursor:"10:20",tick:10});
+  draw(document.getElementById("ch3"),{bars:b5,lines:[{p:735,k:"entry"},{p:728,k:"entry"},{p:719,k:"stop"},{p:752,k:"target"}],
+    marks:[{i:43,p:735,k:"buy"},{i:48,p:728,k:"buy"},{i:62,p:752,k:"sell"},{i:66,p:755,k:"sell"}],tick:10});
+  draw(document.getElementById("ch4"),{bars:b5,reveal:52,lines:lines.concat([{p:766,k:"target"}]),cursor:"10:20",tick:5,
+    marks:[{i:43,p:735,k:"buy"},{i:48,p:728,k:"buy"}]});
+})();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+(function(){
+  const box=document.getElementById("d-chart");
+  if(!box) return;
+  const failEl=document.getElementById("d-fail");
+  if(!window.LightweightCharts||!window.__gbBars){failEl.hidden=false;return}
+  const LC=window.LightweightCharts;
+  const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const $=id=>document.getElementById(id);
+
+  // 예시 봉: 위 목업과 같은 5분봉, 국장 호가 1원으로 맞춤. 시각은 한국 시각을 그대로 찍는다.
+  const prevStart=Date.UTC(2022,8,23,12,30)/1000, d0Start=Date.UTC(2022,8,26,9,0)/1000;
+  const bars=window.__gbBars.map((b,i)=>{
+    const o=Math.round(b.o),c=Math.round(b.c);
+    const h=Math.max(o,c,Math.round(b.h)),l=Math.min(o,c,Math.round(b.l));
+    return {time:i<36?prevStart+i*300:d0Start+(i-36)*300,open:o,high:h,low:l,close:c};
+  });
+  const START=40, R1=13.2; // 1R = 계획 평균 진입가 732.2 − 손절 719
+  const PLAN=[{k:"buy",p:735,f:.6},{k:"buy",p:728,f:.4},{k:"sell",p:752,f:.5},{k:"sell",p:766,f:.5},{k:"stop",p:719,f:1}];
+
+  const chart=LC.createChart(box,{autoSize:true,
+    layout:{background:{type:"solid",color:css("--screen")},textColor:css("--muted"),fontFamily:"IBM Plex Mono, ui-monospace, monospace",fontSize:11},
+    grid:{vertLines:{color:css("--line")},horzLines:{color:css("--line")}},
+    rightPriceScale:{borderColor:css("--line")},
+    timeScale:{borderColor:css("--line"),timeVisible:true,secondsVisible:false,rightOffset:12},
+    handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},
+    crosshair:{mode:0}});
+  const ser=chart.addCandlestickSeries({upColor:css("--up"),downColor:css("--down"),wickUpColor:css("--up"),wickDownColor:css("--down"),
+    borderVisible:false,priceFormat:{type:"price",precision:0,minMove:1},
+    // 주문선이 항상 화면 안에 들어오게 가격 축 범위에 포함 (끄는 중인 선은 원래 가격으로 계산해 축이 따라오지 않게)
+    autoscaleInfoProvider:orig=>{const res=orig();if(!res||!lines) return res;let lo=res.priceRange.minValue,hi=res.priceRange.maxValue;
+      lines.forEach(L=>{const v=drag&&drag.L===L?drag.orig:L.p;lo=Math.min(lo,v);hi=Math.max(hi,v)});
+      return {priceRange:{minValue:lo,maxValue:hi},margins:res.margins}}});
+
+  const layer=$("d-layer"),fut=$("d-future"),bubble=$("d-bubble"),logEl=$("d-log");
+  let r,pos,avg,realized,lines,logs,posPL=null,drag=null,auto=null,stepFills=0;
+  const color=k=>css(k==="buy"?"--up":k==="sell"?"--down":"--warn");
+  const cur=()=>bars[r-1].close;
+  const hhmm=t=>new Date(t*1000).toISOString().slice(11,16);
+  const pct=f=>Math.round(f*100)+"%";
+
+  function label(L){
+    if(L.k==="stop") return "손절 · "+L.p;
+    const name=L.k==="buy"?"매수":"매도";
+    return name+" "+pct(L.f)+" · "+L.p+(L.k==="sell"&&pos<=0?" (보유 없음)":"");
+  }
+  function addLine(k,p,f){
+    const L={k,p,f};
+    L.pl=ser.createPriceLine({price:p,color:color(k),lineWidth:1,lineStyle:2,axisLabelVisible:true,title:""});
+    const el=document.createElement("div");
+    el.className="d-h "+k;
+    el.innerHTML='<span class="chip"><i aria-hidden="true">⇅</i><span class="t"></span>'+(k==="stop"?"":'<button type="button" class="x" aria-label="주문 취소">×</button>')+"</span>";
+    L.el=el;L.t=el.querySelector(".t");
+    el.addEventListener("pointerdown",e=>onDown(e,L));
+    el.addEventListener("pointermove",onMove);
+    el.addEventListener("pointerup",onUp);
+    el.addEventListener("pointercancel",onUp);
+    const x=el.querySelector(".x");
+    if(x) x.addEventListener("click",e=>{e.stopPropagation();log("취소 · "+label(L));removeLine(L);render()});
+    layer.appendChild(el);lines.push(L);return L;
+  }
+  function removeLine(L){ser.removePriceLine(L.pl);L.el.remove();lines=lines.filter(x=>x!==L)}
+  function log(s){logs.unshift(hhmm(bars[r-1].time)+"  "+s);logs=logs.slice(0,5)}
+
+  function fill(side,px,f,why){
+    if(side==="buy"){
+      const q=Math.min(f,2-pos); if(q<=0) return false;
+      avg=pos>0?(avg*pos+px*q)/(pos+q):px; pos+=q;
+      log("매수 "+px+" · "+pct(q)+" ("+why+")");
+    }else{
+      const q=Math.min(f,pos); if(q<=0) return false;
+      realized+=(px-avg)*q; pos=Math.max(0,pos-q); if(pos<1e-9){pos=0;avg=null}
+      log("매도 "+px+" · "+pct(q)+" ("+why+")");
+    }
+    stepFills++;return true;
+  }
+
+  function step(){
+    if(r>=bars.length){stopAuto();log("평가 끝 · 판 끝내기로 채점");render();return}
+    const b=bars[r],held=pos;stepFills=0;
+    lines.filter(L=>L.k==="buy").sort((a,c)=>c.p-a.p).forEach(L=>{
+      if(b.low<=L.p){r++;fill("buy",b.open<L.p?b.open:L.p,L.f,"지정가");r--;removeLine(L)}
+    });
+    const S=lines.find(L=>L.k==="stop");
+    if(S&&pos>0&&b.low<=S.p){
+      r++;fill("sell",b.open<S.p?b.open:S.p,pos,"손절");r--;
+      lines.filter(L=>L.k==="buy").forEach(removeLine);
+    }
+    lines.filter(L=>L.k==="sell").sort((a,c)=>a.p-c.p).forEach(L=>{
+      if(held>0&&pos>0&&b.high>=L.p){r++;fill("sell",b.open>L.p?b.open:L.p,L.f,"지정가");r--;removeLine(L)}
+    });
+    r++;ser.update(b);
+    if(auto&&stepFills>0){stopAuto();log("체결돼서 빨리 감기 멈춤")}
+    render();
+  }
+  function stopAuto(){if(auto){clearInterval(auto);auto=null;$("d-auto").textContent="빨리 감기 ⏩"}}
+
+  function render(){
+    $("d-pos").textContent=pct(pos);
+    $("d-avg").textContent=avg==null?"—":avg.toFixed(1);
+    const ur=pos>0?(cur()-avg)*pos/R1:0, rr=realized/R1;
+    const fmt=v=>(v>0?"+":v<0?"−":"")+Math.abs(v).toFixed(1)+"R";
+    const ue=$("d-ur"),re=$("d-rr");
+    ue.textContent=fmt(ur);ue.className=ur>0.05?"pos-up":ur<-0.05?"neg":"";
+    re.textContent=fmt(rr);re.className=rr>0.05?"pos-up":rr<-0.05?"neg":"";
+    lines.forEach(L=>{L.t.textContent=label(L)});
+    if(pos>0){
+      if(!posPL) posPL=ser.createPriceLine({price:avg,color:css("--ink"),lineWidth:1,lineStyle:0,axisLabelVisible:true,title:"평단"});
+      else posPL.applyOptions({price:avg});
+    }else if(posPL){ser.removePriceLine(posPL);posPL=null}
+    logEl.innerHTML="";logs.forEach(s=>{const li=document.createElement("li");li.textContent=s;logEl.appendChild(li)});
+  }
+
+  function onDown(e,L){
+    if(e.target.closest(".x")) return;
+    e.preventDefault();stopAuto();
+    drag={L,orig:L.p,pid:e.pointerId,state:"move"};
+    try{L.el.setPointerCapture(e.pointerId)}catch(_){}
+    L.el.classList.add("on");
+    chart.applyOptions({handleScroll:false,handleScale:false});
+    onMove(e);
+  }
+  function onMove(e){
+    if(!drag||e.pointerId!==drag.pid) return;
+    const rect=box.getBoundingClientRect(),y=e.clientY-rect.top;
+    let p=ser.coordinateToPrice(y); if(p==null) return;
+    p=Math.round(p);
+    const L=drag.L,c=cur();let state="move",msg;
+    if(L.k==="buy"){
+      if(p>=c){state="fill";msg="놓으면 지금 매수 "+c+" · "+pct(L.f)}
+      else msg="지정가 매수 "+p+" · 현재가보다 "+(c-p)+"원 아래";
+    }else if(L.k==="sell"){
+      if(p<=c){state=pos>0?"fill":"nohold";msg=pos>0?"놓으면 지금 매도 "+c+" · "+pct(Math.min(L.f,pos)):"보유가 없어 매도할 게 없다"}
+      else msg="지정가 매도 "+p+" · 현재가보다 "+(p-c)+"원 위";
+    }else{
+      if(p>=c) p=c-1;
+      const base=pos>0?avg:732.2,risk=base-p;
+      msg="손절 "+p+" · 1R "+(base-drag.orig).toFixed(1)+" → "+risk.toFixed(1)+"원"+(p<drag.orig?" (넓힘)":p>drag.orig?" (좁힘)":"");
+    }
+    L.p=p;L.pl.applyOptions({price:p});drag.state=state;
+    bubble.hidden=false;bubble.textContent=msg;bubble.className="d-bubble"+(state==="fill"?" fill":"");
+    const w=bubble.offsetWidth;
+    bubble.style.left=Math.max(6,Math.min(rect.width-w-6,e.clientX-rect.left-w/2))+"px";
+    bubble.style.top=Math.max(4,y-48)+"px";
+  }
+  function onUp(e){
+    if(!drag||e.pointerId!==drag.pid) return;
+    const {L,state,orig}=drag;drag=null;
+    L.el.classList.remove("on");bubble.hidden=true;
+    chart.applyOptions({handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:true});
+    if(state==="fill"){
+      if(fill(L.k,cur(),L.f,"끌어서")) removeLine(L);
+      else{L.p=orig;L.pl.applyOptions({price:orig})}
+    }else if(state==="nohold"){L.p=orig;L.pl.applyOptions({price:orig})}
+    else if(L.p!==orig){log((L.k==="stop"?"손절 이동 ":"주문 옮김 ")+orig+" → "+L.p)}
+    render();
+  }
+
+  function frame(){
+    let aw=56,th=28;
+    try{aw=chart.priceScale("right").width()}catch(_){}
+    try{th=chart.timeScale().height()}catch(_){}
+    lines.forEach(L=>{
+      const y=ser.priceToCoordinate(L.p);
+      if(y==null||y<-4||y>box.clientHeight-th+4){L.el.hidden=true;return}
+      L.el.hidden=false;L.el.style.top=y+"px";L.el.style.right=aw+"px";
+    });
+    const ts=chart.timeScale(),x1=ts.timeToCoordinate(bars[r-1].time),x0=r>1?ts.timeToCoordinate(bars[r-2].time):null;
+    if(x1!=null&&r<bars.length){
+      const half=x0!=null?(x1-x0)/2:4;
+      fut.hidden=false;fut.style.left=Math.max(0,x1+half)+"px";fut.style.right=aw+"px";fut.style.bottom=th+"px";
+    }else fut.hidden=true;
+    requestAnimationFrame(frame);
+  }
+
+  function reset(){
+    stopAuto();
+    if(lines) lines.slice().forEach(removeLine);
+    if(posPL){ser.removePriceLine(posPL);posPL=null}
+    r=START;pos=0;avg=null;realized=0;lines=[];logs=[];
+    ser.setData(bars.slice(0,r));
+    PLAN.forEach(x=>addLine(x.k,x.p,x.f));
+    chart.timeScale().setVisibleLogicalRange({from:r-44,to:r+12});
+    log("계획 잠금 · 매수 735·728, 매도 752·766, 손절 719");
+    render();
+  }
+  function theme(){
+    chart.applyOptions({layout:{background:{type:"solid",color:css("--screen")},textColor:css("--muted")},
+      grid:{vertLines:{color:css("--line")},horzLines:{color:css("--line")}},
+      rightPriceScale:{borderColor:css("--line")},timeScale:{borderColor:css("--line")}});
+    ser.applyOptions({upColor:css("--up"),downColor:css("--down"),wickUpColor:css("--up"),wickDownColor:css("--down")});
+    lines.forEach(L=>L.pl.applyOptions({color:color(L.k)}));
+    if(posPL) posPL.applyOptions({color:css("--ink")});
+  }
+
+  $("d-step").addEventListener("click",()=>{stopAuto();step()});
+  $("d-auto").addEventListener("click",()=>{
+    if(auto){stopAuto();return}
+    auto=setInterval(step,260);$("d-auto").textContent="멈춤 ⏸";
+  });
+  $("d-addbuy").addEventListener("click",()=>{const L=addLine("buy",cur()-5,.5);log("새 지정가 · "+label(L));render()});
+  $("d-addsell").addEventListener("click",()=>{const L=addLine("sell",cur()+5,.5);log("새 지정가 · "+label(L));render()});
+  $("d-reset").addEventListener("click",reset);
+  try{matchMedia("(prefers-color-scheme: dark)").addEventListener("change",theme)}catch(_){}
+  new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
+
+  reset();requestAnimationFrame(frame);
+})();
+</script>
