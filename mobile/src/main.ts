@@ -137,7 +137,7 @@ async function renderHome(): Promise<void> {
         "p",
         { class: "muted small" },
         mode === "random"
-          ? "그날 기준으로 다시 계산한 테마 대장주(베타·거래대금 순위)에서 무작위 날짜를 고릅니다. 코인은 BTC·ETH·SOL."
+          ? "무작위 날짜에, 그날 기준으로 다시 계산한 테마 대장주(베타·거래대금 순위 1~3위, 점수 0.5 이상) 중 하나를 고릅니다. 코인은 BTC·ETH·SOL."
           : mode === "big_move"
             ? "하루 변동이 ATR보다 큰 날 모음에서 고릅니다."
             : "돌파·눌림목·RSI(2) 조건이 맞은 날 모음(국장·미장)에서 고릅니다.",

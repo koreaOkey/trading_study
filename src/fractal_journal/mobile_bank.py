@@ -23,6 +23,7 @@ from fractal_journal.minute_store import (
     session_open_close,
 )
 from fractal_journal.practice_bank import (
+    ATR_WINDOW,
     DEFAULT_MIN_RANGE_ATR,
     DailyBar,
     atr_before,
@@ -50,6 +51,7 @@ CRYPTO_NAMES = {"BTCUSDT": "비트코인", "ETHUSDT": "이더리움", "SOLUSDT":
 CRYPTO_MIN_RANGE_ATR = 2.0
 SCALP_DAYS = 3  # D0..D2 (longest scalp horizon)
 LEADER_RANKS = 3
+LEADER_MIN_SCORE = 0.5  # theme_tactical.py: is_leader = top 3 with score ≥ 0.5
 DAY_TRIES = 30
 PRICE_SOURCE = {"kr": "toss_1m", "us": "toss_1m", "crypto": "binance_spot_1m"}
 
@@ -195,7 +197,7 @@ class MobileBank:
             order = list(themes)
             rng.shuffle(order)
             for theme in order:
-                pick = self._leader_pick(theme, market, span, played)
+                pick = self._leader_pick(theme, market, span, played, rng)
                 if pick is not None:
                     return pick
         return None
@@ -206,11 +208,24 @@ class MobileBank:
         market: FeedMarket,
         span: tuple[date, ...],
         played: frozenset[str],
+        rng: random.Random,
     ) -> Pick | None:
+        """A random one of that day's leaders (theme_tactical ``is_leader``:
+        the top 3 by leader score with score ≥ 0.5); its rank is recorded.
+        """
         table = leaders_on(self.daily, theme, market, span[0])  # type: ignore[arg-type]
-        ranked = [r for r in table if r.rank is not None and r.rank <= LEADER_RANKS]
+        ranked = [
+            r
+            for r in table
+            if r.rank is not None
+            and r.rank <= LEADER_RANKS
+            and r.score is not None
+            and r.score >= LEADER_MIN_SCORE
+        ]
         top = tuple(r.member.name for r in ranked)
-        for row in ranked:
+        candidates = list(ranked)
+        rng.shuffle(candidates)
+        for row in candidates:
             member = row.member
             if problem_id(market, member.code, span[0]) in played:
                 continue
@@ -236,7 +251,8 @@ class MobileBank:
         rng.shuffle(symbols)
         for symbol in symbols:
             covered = self.covered("crypto", symbol)
-            pool = sorted(covered)
+            # D0 needs ATR20 from the days before it (to_problem): skip the first ones.
+            pool = sorted(covered)[ATR_WINDOW + 2 :]
             for _ in range(DAY_TRIES):
                 if not pool:
                     break

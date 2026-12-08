@@ -267,3 +267,22 @@ def test_api_routes_are_added_and_old_ones_unchanged(tmp_path: Path) -> None:
     assert step.status_code == 409
     listing = client.get("/api/practice/server/sessions", headers=HEADERS)
     assert [s["session_id"] for s in listing.json()] == [sid]
+
+
+def test_profile_uses_minutes_up_to_the_cursor(replay: ServerReplay) -> None:
+    sid = _lock(replay)
+    session = replay.get(sid)
+    start = _open_s() - 2 * 86_400
+    before = replay.profile(session, start, _open_s() + 86_400)
+    assert before.to_s == _open_s()  # clipped to the cursor
+    assert before.bars == 2 * 1440
+    assert before.source == "1m"
+    assert len(before.rows) == 75
+    assert before.poc is not None
+    assert sum(before.rows) == pytest.approx(10.0 * 2 * 1440, rel=1e-6)
+    replay.step(sid, StepRequest(n=6))  # 30 minutes of D0
+    after = replay.profile(replay.get(sid), start, _open_s() + 86_400)
+    assert after.bars == 2 * 1440 + 30
+    d0 = replay.profile(replay.get(sid), _open_s(), _open_s() + 86_400)
+    assert d0.bars == 30
+    assert d0.lo == pytest.approx(_price(30 * 1440 + 29) - 0.05)  # D0 low so far

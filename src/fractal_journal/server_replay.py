@@ -185,6 +185,46 @@ class ServerInfo(BaseModel):
     ref_price: float | None = None
 
 
+class VolumeProfile(BaseModel):
+    """Volume by price over [from_s, to_s) from 1-minute bars up to the cursor."""
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
+
+    from_s: int
+    to_s: int
+    lo: float | None
+    step: float | None
+    rows: tuple[float, ...]
+    poc: int | None
+    bars: int  # bars used
+    source: str  # "1m" / "1d" (Yahoo daily feed: no minutes)
+
+
+PROFILE_MAX_SPAN_S = 400 * DAY_S
+
+
+def volume_profile(rows: Sequence[Row], count: int) -> tuple[float, float, list[float], int] | None:
+    """Spread each bar's volume evenly over the price rows its range covers."""
+    if not rows:
+        return None
+    lo = min(r[3] for r in rows)
+    hi = max(r[2] for r in rows)
+    if not hi > lo:
+        return None
+    step = (hi - lo) / count
+    out = [0.0] * count
+    for r in rows:
+        if r[5] <= 0:
+            continue
+        first = min(count - 1, int((r[3] - lo) / step))
+        last = min(count - 1, int((r[2] - lo) / step))
+        share = r[5] / (last - first + 1)
+        for i in range(first, last + 1):
+            out[i] += share
+    poc = max(range(count), key=out.__getitem__)
+    return lo, step, out, poc
+
+
 class ServerView(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True)
 
@@ -1165,6 +1205,44 @@ class ServerReplay:
             while len(self._history_cache) > 64:  # noqa: PLR2004
                 self._history_cache.popitem(last=False)
         return out
+
+    def profile(
+        self, session: PracticeSession, from_s: int, to_s: int, count: int = 75
+    ) -> VolumeProfile:
+        """Volume profile of the visible range, never past the cursor."""
+        problem = session.problem
+        cursor = session.cursor_s or 0
+        if session.phase is SessionPhase.FINISHED:
+            cursor = max(cursor, self._review_cursor(session))
+        to_s = min(to_s, cursor)
+        from_s = max(from_s, to_s - PROFILE_MAX_SPAN_S)
+        d0_open = int(problem.windows[0].open_utc.timestamp())
+        daily_feed = self._daily_feed(problem)
+        rows: list[Row] = []
+        if from_s < d0_open and not daily_feed:
+            rows.extend(
+                self.bank.minutes.read(
+                    self._market(problem),
+                    problem.feed_symbol or "",
+                    from_s,
+                    min(to_s, d0_open),
+                )
+            )
+        rows.extend(
+            r for r in self.revealed(session, cursor) if from_s <= r[0] < to_s
+        )
+        result = volume_profile(rows, count) if from_s < to_s else None
+        lo, step, values, poc = result or (None, None, [], None)
+        return VolumeProfile(
+            from_s=from_s,
+            to_s=to_s,
+            lo=lo,
+            step=step,
+            rows=tuple(round(v, 4) for v in values),
+            poc=poc,
+            bars=len(rows),
+            source="1d" if daily_feed else "1m",
+        )
 
     # ── finish ──────────────────────────────────────────────────────────────
     def finish(self, session_id: str) -> PracticeSession:

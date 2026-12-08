@@ -270,3 +270,13 @@ FluidTrades SMC Lite(`fluidtrades_smc_lite.pine`, MPL-2.0, 원작자 표기 유�
 **승인 뒤 고칠 문서**
 - `~/claude-env/SERVICES.md`의 공부방 백엔드 줄에 다음을 덧붙인다: "12/8 모바일 서버 리플레이: `https://spark-bora.tailc0b13f.ts.net:8443/m/`(tailscale serve, tailnet 전용, 경로 `/m`·`/api/practice/server`만), 봉 저장소 `~/.cache/tradingview-fractal-replay-journal/minute_store`, cron 2줄".
 - 서비스 지도 `~/www/service-atlas/site/data.js`에 같은 내용을 넣는다.
+
+### 9.6 승인 후 추가 (2026-12-08)
+- **대장주 출제 = 그날 1~3위 중 무작위**: theme_tactical의 `is_leader`와 같다. 즉 leader score 상위 3개 중 점수가 0.5 이상인 종목(`LEADER_MIN_SCORE`) 가운데 무작위로 고른다. 문제의 `leader.rank`에는 그 종목의 그날 순위가 그대로 남는다. 테스트는 `test_leader_pick_is_random_among_top_three`.
+- **거래량 프로필 서버 경로** `GET /api/practice/server/sessions/{id}/profile?from_s&to_s&rows=75`, 응답은 `{lo, step, rows, poc, bars, source}`.
+  - 커서를 넘지 않게 자른다. 끝난 판은 복기 끝까지 쓴다.
+  - D0 앞은 봉 저장소의 1분봉, D0부터는 공개된 1분봉을 쓴다. 스윙 Yahoo 일봉 피드는 일봉을 쓴다(`source: "1d"`).
+  - 최대 400일까지 계산한다.
+  - 앱은 4시간·일·주봉 차트에서 보이는 구간이 바뀌면 0.35초 뒤 이 경로를 부른다. 1·5·15·60분봉은 차트 봉으로 계산한다.
+  - 서버 응답이 비면 차트 봉으로 계산한다.
+- 코인 무작위 출제는 처음 22일을 건너뛴다. ATR20을 계산할 앞 날짜가 없어서 작은 시험 데이터에서 가끔 출제가 실패하던 것을 막는다.

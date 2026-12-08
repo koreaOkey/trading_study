@@ -223,3 +223,14 @@ export interface SessionSummary {
   created_at_utc: string;
   cursor_s: number | null;
 }
+
+export interface VolumeProfileView {
+  from_s: number;
+  to_s: number;
+  lo: number | null;
+  step: number | null;
+  rows: number[];
+  poc: number | null;
+  bars: number;
+  source: string;
+}

@@ -211,3 +211,29 @@ def test_issue_random_crypto_and_problem(tmp_path: Path) -> None:
     assert problem.problem_id == f"crypto-BTCUSDT-{pick.day.isoformat()}"
     daily = daily_from_minutes(rows[:2880], "crypto")
     assert [b.day for b in daily] == [start, start + timedelta(days=1)]
+
+
+def test_leader_pick_is_random_among_top_three(tmp_path: Path) -> None:
+    days = _daily_fixture(tmp_path)
+    data = DailyData(tmp_path)
+    theme = data.themes()[0]
+    table = leaders_on(data, theme, "kr", days[130])
+    leaders = {
+        r.member.code
+        for r in table
+        if r.rank is not None and r.rank <= 3 and (r.score or 0) >= 0.5  # noqa: PLR2004
+    }
+    bank = MobileBank(MinuteStore(tmp_path), data)
+    bank.covered = lambda market, code: set(days)  # type: ignore[method-assign]
+    span = tuple(days[130:133])
+    picked = set()
+    for seed in range(30):
+        pick = bank._leader_pick(theme, "kr", span, frozenset(), random.Random(seed))  # pyright: ignore[reportPrivateUsage]
+        assert pick is not None
+        assert pick.leader is not None
+        assert pick.code in leaders
+        rank = {r.member.code: r.rank for r in table}[pick.code]
+        assert pick.leader.rank == rank
+        picked.add(pick.code)
+    assert picked == leaders
+    assert len(leaders) >= 2  # noqa: PLR2004

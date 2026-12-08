@@ -30,7 +30,7 @@ import {
   wallDate,
   wallHM,
 } from "./ticks";
-import type { Bar, ChartBars, Fill, ServerView, StepResult } from "./types";
+import type { Bar, ChartBars, Fill, ServerView, StepResult, VolumeProfileView } from "./types";
 
 export const RES_LABEL: Record<string, string> = {
   "1": "1분",
@@ -161,6 +161,14 @@ export class SessionScreen {
     this.ind = new Indicators(this.cv.chart, this.view.session.problem.market, this.cv.candles);
     this.ind.setResolution(this.res);
     this.ind.onChange = () => this.renderHeader();
+    this.ind.profileSource = async (fromS, toS) => {
+      const p = await api<VolumeProfileView>(
+        "GET",
+        `/sessions/${this.id}/profile?from_s=${Math.floor(fromS)}&to_s=${Math.ceil(toS)}`,
+      );
+      if (p.lo == null || p.step == null || p.poc == null || !p.bars) return null;
+      return { lo: this.space.disp(p.lo), step: this.space.disp(p.step), rows: p.rows, poc: p.poc };
+    };
     this.cv.onData = (data) => this.ind.update(data);
     document.addEventListener("pointerdown", this.closeMenu);
   }

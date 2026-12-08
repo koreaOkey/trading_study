@@ -136,6 +136,8 @@ class CloudPrimitive implements ISeriesPrimitive<Time> {
 // ── Volume profile of the visible bars (right side, 75 rows, POC) ─────────
 class ProfilePrimitive implements ISeriesPrimitive<Time> {
   bars: { high: number; low: number; volume: number }[] = [];
+  /** Server profile from 1-minute bars (4h·D·W charts); null = from `bars`. */
+  fixed: Profile | null = null;
   private params: SeriesAttachedParameter<Time> | null = null;
   private readonly view: IPrimitivePaneView;
 
@@ -158,7 +160,12 @@ class ProfilePrimitive implements ISeriesPrimitive<Time> {
     return [this.view];
   }
 
+  redraw(): void {
+    this.params?.requestUpdate();
+  }
+
   private visible(): Profile | null {
+    if (this.fixed) return this.fixed;
     const range = this.params?.chart.timeScale().getVisibleLogicalRange();
     if (!range) return null;
     const from = Math.max(0, Math.floor(range.from));
@@ -221,7 +228,12 @@ export class Indicators {
   private profile: ProfilePrimitive | null = null;
   private data: CandlestickData<Time>[] = [];
   private barSeconds = 300;
+  private res = "5";
+  private profileTimer = 0;
+  private profileToken = 0;
   onChange: (() => void) | null = null;
+  /** Server volume profile (real 1-minute bars) for [fromS, toS), display prices. */
+  profileSource: ((fromS: number, toS: number) => Promise<Profile | null>) | null = null;
 
   constructor(
     readonly chart: IChartApi,
@@ -242,6 +254,45 @@ export class Indicators {
       );
     }
     this.apply();
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => this.scheduleProfile());
+  }
+
+  /** 4h·D·W: one chart bar spans many minutes, so ask the server (1-minute bars). */
+  private serverProfile(): boolean {
+    return !!this.profile && !!this.profileSource && ["240", "D", "W"].includes(this.res);
+  }
+
+  private scheduleProfile(): void {
+    if (!this.profile) return;
+    if (!this.serverProfile()) {
+      if (this.profile.fixed) {
+        this.profile.fixed = null;
+        this.profile.redraw();
+      }
+      return;
+    }
+    window.clearTimeout(this.profileTimer);
+    this.profileTimer = window.setTimeout(() => void this.fetchProfile(), 350);
+  }
+
+  private async fetchProfile(): Promise<void> {
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    const data = this.data;
+    if (!range || !data.length || !this.profileSource || !this.profile) return;
+    const real = (i: number): number =>
+      Number((data[Math.max(0, Math.min(data.length - 1, i))]?.customValues as { t?: number } | undefined)?.t ?? 0);
+    const fromS = real(Math.floor(range.from));
+    const toS = real(Math.ceil(range.to)) + this.barSeconds;
+    const token = ++this.profileToken;
+    let profile: Profile | null = null;
+    try {
+      profile = await this.profileSource(fromS, toS);
+    } catch {
+      profile = null; // fall back to the chart bars
+    }
+    if (token !== this.profileToken || !this.profile) return;
+    this.profile.fixed = this.serverProfile() ? profile : null;
+    this.profile.redraw();
   }
 
   private stocks(): boolean {
@@ -254,6 +305,7 @@ export class Indicators {
 
   /** Bar length in seconds (for the Ichimoku slots ahead of the last bar). */
   setResolution(res: string): void {
+    this.res = res;
     this.barSeconds = res === "W" ? 7 * 86_400 : res === "D" ? 86_400 : Number(res) * 60;
   }
 
@@ -378,6 +430,7 @@ export class Indicators {
     }
     if (this.profile) {
       this.profile.bars = data.map((d, i) => ({ high: d.high, low: d.low, volume: volume[i] ?? 0 }));
+      this.scheduleProfile();
     }
     if (this.lower) {
       const up = rgba(css("--up"), 0.5);

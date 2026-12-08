@@ -90,6 +90,7 @@ from fractal_journal.server_replay import (
     ServerView,
     StepRequest,
     StepResult,
+    VolumeProfile,
 )
 from fractal_journal.store import (
     CaptureNotFoundError,
@@ -972,6 +973,16 @@ def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
         since: int | None = None,
     ) -> ChartBars:
         return replay.chart(replay.get(session_id), res, since=since)
+
+    @app.get("/api/practice/server/sessions/{session_id}/profile")
+    def server_profile(
+        session_id: str,
+        _: Annotated[None, read],
+        from_s: int,
+        to_s: int,
+        rows: Annotated[int, Query(ge=10, le=200)] = 75,
+    ) -> VolumeProfile:
+        return replay.profile(replay.get(session_id), from_s, to_s, rows)
 
     @app.post("/api/practice/server/sessions/{session_id}/step")
     def server_step(
