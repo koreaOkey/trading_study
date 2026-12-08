@@ -26,7 +26,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from fractal_journal.minute_store import MinuteStore, write_month  # noqa: E402
+from fractal_journal.minute_store import MinuteStore, write_month
 
 CACHE = Path.home() / ".cache/tradingview-fractal-replay-journal"
 DEFAULT_ROOT = CACHE / "minute_store"
@@ -66,11 +66,16 @@ def build_daily(root: Path) -> None:
                 float(row.volume),
             )
             for row in part.itertuples()
-            if row.close == row.close and row.close > 0  # noqa: PLR0124 — NaN
+            if row.close == row.close and row.close > 0
         ]
         write_month(root, "daily", str(sym), "all", rows)
     (root / "calendar.json").write_text(json.dumps(calendars))
-    print("daily", frame["sym"].nunique(), "symbols", {k: len(v) for k, v in calendars.items()})
+    print(
+        "daily",
+        frame["sym"].nunique(),
+        "symbols",
+        {k: len(v) for k, v in calendars.items()},
+    )
 
 
 def tv_symbols() -> dict[tuple[str, str], str]:
@@ -112,7 +117,9 @@ def build_themes(root: Path) -> list[dict]:
                     "sym": sym.replace("/", "-"),
                     "code": sym,
                     "name": r.get("name") or sym,
-                    "tv": tv.get(("us", sym), tv.get(("us", sym.replace("/", "-")), f"US:{sym}")),
+                    "tv": tv.get(
+                        ("us", sym), tv.get(("us", sym.replace("/", "-")), f"US:{sym}")
+                    ),
                 },
             )
         themes.append(entry)
@@ -139,7 +146,16 @@ def convert_toss(root: Path, themes: list[dict]) -> None:
     for i, (mk, code) in enumerate(sorted(seen)):
         ok = store.ensure_toss(mk, code)  # type: ignore[arg-type]
         if i % 50 == 0:
-            print("toss", i, len(seen), mk, code, ok, f"{time.time() - started:.0f}s", flush=True)
+            print(
+                "toss",
+                i,
+                len(seen),
+                mk,
+                code,
+                ok,
+                f"{time.time() - started:.0f}s",
+                flush=True,
+            )
 
 
 def main() -> int:

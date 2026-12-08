@@ -124,7 +124,9 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
-def write_month(root: Path, feed: str, symbol: str, month: str, rows: Sequence[Row]) -> None:
+def write_month(
+    root: Path, feed: str, symbol: str, month: str, rows: Sequence[Row]
+) -> None:
     ordered = sorted(rows, key=lambda r: r[0])
     _atomic_write(root / feed / symbol / f"{month}.bin", _encode(ordered))
 
@@ -267,7 +269,9 @@ class MinuteStore:
         path = self.toss_root / market / f"{symbol}.csv.gz"
         return path if path.exists() else None
 
-    def ensure_toss(self, market: FeedMarket, symbol: str, *, force: bool = False) -> bool:
+    def ensure_toss(
+        self, market: FeedMarket, symbol: str, *, force: bool = False
+    ) -> bool:
         """Convert the Toss csv.gz when missing or the source changed."""
         source = self.toss_source(market, symbol)
         if source is None:

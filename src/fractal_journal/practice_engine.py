@@ -240,11 +240,17 @@ def _process_orders(book: _Book, bar: ReplayBar, index: int) -> None:
             continue
         hit = _limit_fill(bar, order.price, order.units > 0)
         if hit is not None:
+            units = order.units
+            manual_limit = order.order_id.startswith("L")
+            if manual_limit:  # user limit lines respect the position cap
+                same = book.position == 0 or (book.position > 0) == (units > 0)
+                room = MAX_POSITION_UNITS - abs(book.position) if same else abs(units)
+                units = max(min(units, room), -room)
             book.trade(
                 bar.time_s,
                 hit[0],
-                order.units,
-                "plan_entry",
+                units,
+                "limit" if manual_limit else "plan_entry",
                 order.order_id,
                 gap=hit[1],
             )
@@ -284,6 +290,7 @@ def _apply_intent(
     intent: Intent,
     bar: ReplayBar,
     plan_side: PlanSide,
+    index: int = 0,
 ) -> None:
     if intent.kind in ("buy", "sell") and intent.fraction is not None:
         units = intent.fraction if intent.kind == "buy" else -intent.fraction
@@ -297,6 +304,40 @@ def _apply_intent(
         book.trade(bar.time_s, bar.close, units, "manual")
     elif intent.kind == "cancel" and intent.order_id is not None:
         book.orders = [o for o in book.orders if o.order_id != intent.order_id]
+    elif intent.kind == "move_order" and intent.order_id and intent.price is not None:
+        for order in book.orders:
+            if order.order_id == intent.order_id:
+                order.price = intent.price
+                order.active_from = index + 1
+    elif (
+        intent.kind == "place_limit"
+        and intent.price is not None
+        and intent.fraction is not None
+        and intent.side is not None
+    ):
+        units = intent.fraction if intent.side == "buy" else -intent.fraction
+        # Same direction as the position (or the plan when flat) adds; the
+        # other direction is an exit limit that only reduces what is held.
+        held = book.position
+        plan_sign = (
+            1.0
+            if plan_side is PlanSide.LONG
+            else -1.0
+            if plan_side is PlanSide.SHORT
+            else (1.0 if units > 0 else -1.0)
+        )
+        sign = (1.0 if held > 0 else -1.0) if held != 0 else plan_sign
+        kind = "entry" if (units > 0) == (sign > 0) else "target"
+        book.orders.append(
+            _Order(
+                f"L{intent.seq}",
+                kind,
+                intent.price,
+                units,
+                round(intent.fraction * 100, 4),
+                index + 1,
+            ),
+        )
     elif intent.kind == "move_stop" and intent.stop is not None:
         old = book.stop
         direction = (
@@ -345,7 +386,7 @@ def simulate(data: SimulationInput) -> SimulationResult:
         bar = bars[index]
         _process_orders(book, bar, index)
         for intent in intents_by_index.get(index, []):
-            _apply_intent(book, intent, bar, plan.side)
+            _apply_intent(book, intent, bar, plan.side, index)
         if bar.time_s in data.exit_times and book.position != 0:
             book.trade(bar.time_s, bar.close, -book.position, "rule_exit")
             book.orders.clear()

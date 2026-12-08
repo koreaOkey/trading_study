@@ -76,6 +76,19 @@ class Settings(BaseSettings):
         default=date(2005, 1, 1),
         validation_alias="TRFJ_PRACTICE_SWING_START",
     )
+    # Mobile server replay (docs/mobile-replay.md): converted 1-minute bars,
+    # Yahoo daily, calendars and the theme snapshot (scripts/build_mobile_data.py,
+    # scripts/fetch_crypto_1m.py) and the Toss 1-minute cache it reads.
+    mobile_store_dir: Path = Field(
+        default=Path(
+            "/home/lee/.cache/tradingview-fractal-replay-journal/minute_store",
+        ),
+        validation_alias="TRFJ_MOBILE_STORE_DIR",
+    )
+    toss_minute_cache_dir: Path = Field(
+        default=Path("/home/lee/trading-ta-knowledge/out/toss_1m_cache"),
+        validation_alias="TRFJ_TOSS_MINUTE_CACHE_DIR",
+    )
     hermes_python_path: Path = Field(
         default=Path("/home/lee/hermes-agent/venv/bin/python3"),
         validation_alias="TRFJ_HERMES_PYTHON_PATH",

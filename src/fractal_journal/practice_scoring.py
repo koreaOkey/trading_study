@@ -354,6 +354,8 @@ def execution_score(
     widened = sum(1 for move in live.stop_moves if move.change == "widened")
     tightened = sum(1 for move in live.stop_moves if move.change == "tightened")
     cancels = sum(1 for intent in session.intents if intent.kind == "cancel")
+    moves = sum(1 for intent in session.intents if intent.kind == "move_order")
+    limits = sum(1 for intent in session.intents if intent.kind == "place_limit")
     actual_r = total_r(actual)
     return ExecutionScore(
         actual_r=actual_r,
@@ -369,8 +371,14 @@ def execution_score(
         cancels=cancels,
         hold_sessions=len(windows_held),
         overnight=len(windows_held) > 1,
-        adherent=off_plan == 0 and widened == 0 and cancels == 0,
+        adherent=off_plan == 0
+        and widened == 0
+        and cancels == 0
+        and moves == 0
+        and limits == 0,
         traded=bool(live.fills),
+        order_moves=moves,
+        new_limits=limits,
     )
 
 

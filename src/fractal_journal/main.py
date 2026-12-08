@@ -42,6 +42,8 @@ from fractal_journal.hermes_review import DecisionReviewer, create_hermes_review
 from fractal_journal.kis_auth import KisCredentials, load_credentials
 from fractal_journal.kis_daily_history import DAILY_TIMEFRAME
 from fractal_journal.kis_provider import KisOhlcvProvider
+from fractal_journal.minute_store import MinuteStore
+from fractal_journal.mobile_bank import CRYPTO_SYMBOLS, MobileBank
 from fractal_journal.practice_bank import BankUnavailableError, FileProblemBank
 from fractal_journal.practice_models import (
     BankSummary,
@@ -76,11 +78,23 @@ from fractal_journal.schemas import (
 )
 from fractal_journal.scoring import ScoreResult, score_capture
 from fractal_journal.security import require_token
+from fractal_journal.server_replay import (
+    CHART_RESOLUTIONS,
+    ChartBars,
+    ServerIntentCreate,
+    ServerPlanCreate,
+    ServerReplay,
+    ServerSessionCreate,
+    ServerView,
+    StepRequest,
+    StepResult,
+)
 from fractal_journal.store import (
     CaptureNotFoundError,
     FileCaptureStore,
     InvalidScreenshotError,
 )
+from fractal_journal.theme_leaders import DailyData
 from fractal_journal.toss_auth import TossCredentials
 from fractal_journal.toss_auth import load_credentials as load_toss_credentials
 from fractal_journal.toss_provider import TossOhlcvProvider
@@ -107,6 +121,7 @@ class AppServices:
     universe_query_store: FileUniverseQueryStore
     universe_query_service: HermesUniverseQueryService
     practice_service: PracticeService
+    server_replay: ServerReplay | None = None
 
 
 def build_ohlcv_provider(
@@ -208,6 +223,16 @@ def create_app(
     resolved_reviewer = reviewer or create_hermes_reviewer(resolved_settings)
     series_store = FileBarSeriesStore(resolved_settings.data_dir)
     evidence_provider = RegisteredBarsProvider(series_store, resolved_provider)
+    scalp_bank = FileProblemBank(resolved_settings.practice_bank_path)
+    practice_store = FilePracticeStore(resolved_settings.data_dir)
+    practice_service = PracticeService(
+        scalp_bank,
+        practice_store,
+        swing_bank=FileSwingBank(
+            resolved_settings.practice_swing_bank_path,
+            resolved_settings.practice_swing_start,
+        ),
+    )
     services = AppServices(
         settings=resolved_settings,
         store=store,
@@ -220,13 +245,18 @@ def create_app(
         universe_query_service=(
             universe_query_service or create_universe_query_service(resolved_settings)
         ),
-        practice_service=PracticeService(
-            FileProblemBank(resolved_settings.practice_bank_path),
-            FilePracticeStore(resolved_settings.data_dir),
-            swing_bank=FileSwingBank(
-                resolved_settings.practice_swing_bank_path,
-                resolved_settings.practice_swing_start,
+        practice_service=practice_service,
+        server_replay=ServerReplay(
+            practice_service,
+            practice_store,
+            MobileBank(
+                MinuteStore(
+                    resolved_settings.mobile_store_dir,
+                    resolved_settings.toss_minute_cache_dir,
+                ),
+                DailyData(resolved_settings.mobile_store_dir),
             ),
+            scalp_bank,
         ),
         daily_query_source=(
             # An injected provider (tests) bypasses credential-based assembly
@@ -788,6 +818,7 @@ def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
     practice = services.practice_service
     _install_practice_error_handlers(app)
     _register_practice_read_routes(app, services)
+    _register_server_replay_routes(app, services)
 
     @app.post("/api/practice/sessions", status_code=status.HTTP_201_CREATED)
     def create_practice_session(
@@ -849,6 +880,111 @@ def _register_practice_routes(app: FastAPI, services: AppServices) -> None:
         _: Annotated[None, Depends(_check_write_auth(services))],
     ) -> PracticeSessionView:
         return practice.view(practice.finish(session_id, payload))
+
+
+class ServerSessionSummary(BaseModel):
+    session_id: str
+    phase: str
+    style: str
+    market: str
+    name: str
+    day: str
+    created_at_utc: str
+    cursor_s: int | None
+
+
+def _register_server_replay_routes(app: FastAPI, services: AppServices) -> None:
+    """Mobile server replay (docs/mobile-replay.md) — added paths only."""
+    replay = services.server_replay
+    if replay is None:
+        return
+    read = Depends(_check_auth(services))
+    write = Depends(_check_write_auth(services))
+
+    @app.get("/api/practice/server/options")
+    def server_options(_: Annotated[None, read]) -> dict[str, object]:
+        return {
+            "markets": ["any", "kr", "us", "crypto"],
+            "styles": [p.model_dump(mode="json") for p in replay.practice.presets(3)],
+            "modes": {"scalp": ["random", "big_move"], "swing": ["random", "setup"]},
+            "setups": ["any", "breakout", "pullback", "rsi2"],
+            "chart_resolutions": list(CHART_RESOLUTIONS),
+            "crypto_symbols": list(CRYPTO_SYMBOLS),
+            "until": [
+                "fill",
+                "near_line",
+                "session_end",
+                "next_open",
+                "+1h",
+                "+4h",
+                "day_end",
+            ],
+        }
+
+    @app.post("/api/practice/server/sessions", status_code=status.HTTP_201_CREATED)
+    def create_server_session(
+        payload: ServerSessionCreate, _: Annotated[None, write]
+    ) -> ServerView:
+        return replay.view(replay.create(payload))
+
+    @app.get("/api/practice/server/sessions")
+    def list_server_sessions(
+        _: Annotated[None, read], active: bool = True, limit: int = 20
+    ) -> list[ServerSessionSummary]:
+        rows = [
+            s
+            for s in replay.store.list_all()
+            if s.feed == "server" and (not active or s.phase.value != "finished")
+        ]
+        rows.sort(key=lambda s: s.created_at_utc, reverse=True)
+        return [
+            ServerSessionSummary(
+                session_id=s.session_id,
+                phase=s.phase.value,
+                style=s.style.value,
+                market=s.problem.market,
+                name=s.problem.name,
+                day=s.problem.day.isoformat(),
+                created_at_utc=s.created_at_utc.isoformat(),
+                cursor_s=s.cursor_s,
+            )
+            for s in rows[: max(1, min(limit, 200))]
+        ]
+
+    @app.get("/api/practice/server/sessions/{session_id}")
+    def get_server_session(session_id: str, _: Annotated[None, read]) -> ServerView:
+        return replay.view(replay.get(session_id))
+
+    @app.post("/api/practice/server/sessions/{session_id}/plan")
+    def lock_server_plan(
+        session_id: str, payload: ServerPlanCreate, _: Annotated[None, write]
+    ) -> ServerView:
+        return replay.view(replay.lock_plan(session_id, payload))
+
+    @app.get("/api/practice/server/sessions/{session_id}/chart")
+    def server_chart(
+        session_id: str,
+        _: Annotated[None, read],
+        res: str = "5",
+        since: int | None = None,
+    ) -> ChartBars:
+        return replay.chart(replay.get(session_id), res, since=since)
+
+    @app.post("/api/practice/server/sessions/{session_id}/step")
+    def server_step(
+        session_id: str, payload: StepRequest, _: Annotated[None, write]
+    ) -> StepResult:
+        return replay.step(session_id, payload)
+
+    @app.post("/api/practice/server/sessions/{session_id}/intents")
+    def server_intent(
+        session_id: str, payload: ServerIntentCreate, _: Annotated[None, write]
+    ) -> ServerView:
+        return replay.view(replay.add_intent(session_id, payload))
+
+    @app.post("/api/practice/server/sessions/{session_id}/finish")
+    def server_finish(session_id: str, _: Annotated[None, write]) -> ServerView:
+        return replay.view(replay.finish(session_id))
 
 
 AuthDependency = Callable[[str | None, str | None], None]

@@ -138,7 +138,9 @@ class MobileBank:
             return sorted(days)
         return self.daily.calendar(market)
 
-    def following(self, market: FeedMarket, day: date, count: int) -> tuple[date, ...] | None:
+    def following(
+        self, market: FeedMarket, day: date, count: int
+    ) -> tuple[date, ...] | None:
         """D0..D(count-1) on the market calendar (crypto: consecutive days)."""
         if market == "crypto":
             return tuple(day + timedelta(days=i) for i in range(count))
@@ -260,7 +262,8 @@ class MobileBank:
         pool = [
             p
             for p in bank_problems
-            if p.market == market and p.style is PracticeStyle.SCALP
+            if p.market == market
+            and p.style is PracticeStyle.SCALP
             and p.problem_id not in played
         ]
         rng.shuffle(pool)
@@ -284,7 +287,9 @@ class MobileBank:
                 )
         return None
 
-    def _crypto_big_move(self, rng: random.Random, played: frozenset[str]) -> Pick | None:
+    def _crypto_big_move(
+        self, rng: random.Random, played: frozenset[str]
+    ) -> Pick | None:
         symbols = list(CRYPTO_SYMBOLS)
         rng.shuffle(symbols)
         for symbol in symbols:
@@ -315,9 +320,20 @@ class MobileBank:
             return cached
         stored = self.minutes.read_file("daily", symbol, "all")
         meta = self.minutes.meta("crypto", symbol)
-        if stored and meta is not None and stored[-1][0] // 86_400 >= int(meta.get("last_s") or 0) // 86_400:  # type: ignore[arg-type]
+        if (
+            stored
+            and meta is not None
+            and stored[-1][0] // 86_400 >= int(meta.get("last_s") or 0) // 86_400
+        ):  # type: ignore[arg-type]
             bars = [
-                DailyBar(datetime.fromtimestamp(r[0], UTC).date(), r[1], r[2], r[3], r[4], r[5])
+                DailyBar(
+                    datetime.fromtimestamp(r[0], UTC).date(),
+                    r[1],
+                    r[2],
+                    r[3],
+                    r[4],
+                    r[5],
+                )
                 for r in stored
             ]
             self._crypto_daily[symbol] = bars
@@ -325,7 +341,10 @@ class MobileBank:
         if meta is None:
             return []
         rows = self.minutes.read(
-            "crypto", symbol, int(meta.get("first_s") or 0), int(meta.get("last_s") or 0) + 60  # type: ignore[arg-type]
+            "crypto",
+            symbol,
+            int(meta.get("first_s") or 0),
+            int(meta.get("last_s") or 0) + 60,  # type: ignore[arg-type]
         )
         bars = daily_from_minutes(rows, "crypto")
         self._crypto_daily[symbol] = bars
@@ -335,14 +354,26 @@ class MobileBank:
     def daily_before(self, pick: Pick, count: int = 40) -> list[DailyBar]:
         """Daily bars up to and including D0 (Yahoo; crypto from 1-minute)."""
         if pick.market == "crypto":
-            start = int(datetime.combine(pick.day - timedelta(days=count + 5), datetime.min.time(), UTC).timestamp())
-            end = int(datetime.combine(pick.day + timedelta(days=1), datetime.min.time(), UTC).timestamp())
-            return daily_from_minutes(self.minutes.read("crypto", pick.code, start, end), "crypto")
+            start = int(
+                datetime.combine(
+                    pick.day - timedelta(days=count + 5), datetime.min.time(), UTC
+                ).timestamp()
+            )
+            end = int(
+                datetime.combine(
+                    pick.day + timedelta(days=1), datetime.min.time(), UTC
+                ).timestamp()
+            )
+            return daily_from_minutes(
+                self.minutes.read("crypto", pick.code, start, end), "crypto"
+            )
         assert pick.yahoo is not None  # noqa: S101
         series = self.daily.by_day(pick.yahoo)
         days = [d for d in sorted(series) if d <= pick.day][-count:]
         return [
-            DailyBar(d, series[d][1], series[d][2], series[d][3], series[d][4], series[d][5])
+            DailyBar(
+                d, series[d][1], series[d][2], series[d][3], series[d][4], series[d][5]
+            )
             for d in days
         ]
 
@@ -384,7 +415,9 @@ class MobileBank:
             day_type=classify_day(d0),
             daily_open=d0.open,
             followups=tuple(
-                DailySummary(day=b.day, open=b.open, high=b.high, low=b.low, close=b.close)
+                DailySummary(
+                    day=b.day, open=b.open, high=b.high, low=b.low, close=b.close
+                )
                 for b in (by_day[d] for d in pick.days[1:])
             ),
             issue_mode=pick.mode,  # type: ignore[arg-type]
@@ -426,7 +459,10 @@ def _crypto_pick(symbol: str, span: tuple[date, ...], mode: str) -> Pick:
         day=span[0],
         days=span,
         leader=LeaderInfo(
-            theme_key="crypto", theme_label="코인", rank=1, basis="코인은 BTC·ETH·SOL 중 무작위"
+            theme_key="crypto",
+            theme_label="코인",
+            rank=1,
+            basis="코인은 BTC·ETH·SOL 중 무작위",
         ),
         mode=mode,
     )

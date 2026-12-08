@@ -11,14 +11,14 @@ rank 1/2/3, distinct leader symbols.
 import argparse
 import json
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from fractal_journal.minute_store import MinuteStore  # noqa: E402
-from fractal_journal.mobile_bank import SCALP_DAYS, MobileBank  # noqa: E402
-from fractal_journal.theme_leaders import DailyData, leaders_on  # noqa: E402
+from fractal_journal.minute_store import MinuteStore
+from fractal_journal.mobile_bank import SCALP_DAYS, MobileBank
+from fractal_journal.theme_leaders import DailyData, leaders_on
 
 ROOT = Path.home() / ".cache/tradingview-fractal-replay-journal/minute_store"
 TOSS = Path.home() / "trading-ta-knowledge/out/toss_1m_cache"
@@ -71,7 +71,15 @@ def main() -> int:
             "themes": per_theme,
         }
         total = sum(t["issuable_days"] for t in per_theme.values())
-        print(market, "days", len(days), "with any theme", len(any_day), "theme-days", total)
+        print(
+            market,
+            "days",
+            len(days),
+            "with any theme",
+            len(any_day),
+            "theme-days",
+            total,
+        )
     for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT"):
         covered = sorted(bank.covered("crypto", symbol))
         report.setdefault("crypto", {})[symbol] = {

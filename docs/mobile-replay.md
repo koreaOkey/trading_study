@@ -157,3 +157,40 @@ FluidTrades SMC Lite(`fluidtrades_smc_lite.pine`, MPL-2.0, 원작자 표기 유�
 - 코인: BTC·ETH·SOL 무작위, 하루 = UTC 00:00~24:00, 창 3개 = 72시간.
 - 문제 id는 TradingView 모음과 같은 규칙(`kr-005930-2024-08-05`, `crypto-BTCUSDT-…`)이라 맥북에서 푼 날은 폰에서 다시 안 나옴. 스윙 무작위는 `sw-<시장>-<코드>-<날짜>`.
 - 숨김 값(ATR20 비율, 하루 범위, 날 유형)은 Yahoo 일봉(코인은 1분봉 일봉)으로, D1·D2 요약은 1분봉에서 만든다(`followups`). `price_source`: `toss_1m` / `binance_spot_1m` / 스윙에서 1분봉이 D0~D90을 못 덮으면 `yahoo_1d`.
+
+### 9.2 2단계 · 서버 리플레이 (2026-12-08)
+
+`src/fractal_journal/server_replay.py` + `main.py` 경로 추가(기존 경로·필드는 그대로, 기존 테스트 317개 통과).
+
+**커서 규칙**: 봉(시작 s, 길이 L)은 `s + L ≤ cursor`일 때 공개. 1분봉 피드에서 커서는 언제나 "어떤 판단 봉의 마지막 1분봉 시작 + 60초"에만 선다(국장 장 끝 = 15:31, 동시호가 봉 공개). 스윙 Yahoo 일봉 피드는 그날 장 마감 시각. 판을 받으면 커서 = D0 시가(단타) / D1 시가(스윙 — D0 일봉은 보임). 잠그기 전엔 진행 불가.
+
+**API** (`/api/practice/server/*`, 쓰기 베어러 토큰)
+
+| 메서드·경로 | 내용 |
+|---|---|
+| GET `/options` | 시장·스타일·출제 방식·셋업·차트 봉·멈춤 조건 목록 |
+| POST `/sessions` `{market: any\|kr\|us\|crypto, style, mode: random\|big_move\|setup, setup, options}` | 출제. `options` 없으면 코인만 가격 가림 켬 |
+| GET `/sessions?active=true` | 이어 하기용 목록 |
+| GET `/sessions/{id}` | `{session: 기존 판 보기(+feed·cursor_s·leader·price_source·issue_mode), server: {decision_resolutions, chart_resolutions, hold_end_s, last_cursor_s, at_end, atr_price}}` |
+| POST `…/plan` | 기존 계획 본문에서 `replay`만 뺀 것 (서버가 커서로 채움) |
+| GET `…/chart?res=1\|5\|15\|60\|240\|D\|W[&since=초]` | `{bars: [[t,o,h,l,c,v]…], cursor_s, history_count, partial_last, d0_open_s, tz}` — 커서 앞 봉만. 앞쪽 봉: 주식 600개, 코인 1,200개(토스 1분봉이 있는 만큼, 일·주봉은 Yahoo/바이낸스 일봉). 진행 중 봉은 공개된 1분봉으로만 만든 미완성 봉 |
+| POST `…/step` `{n?, until?: [fill, near_line, session_end, next_open, +1h, +4h, day_end], res?}` | 판단 봉 단위로 진행. 여러 조건 중 먼저 되는 데서 멈춤, 평가 기간 끝이 상한. `res`를 주면 그 봉으로 바뀐 부분(`since` = 이전 커서의 봉부터)을 같이 줌. 응답 `stopped_by`·`moved_bars`·`new_fills` |
+| POST `…/intents` `{kind, fraction, order_id, stop, price, side}` | 마지막 공개 판단 봉 종가 기준. 공개 봉이 하나도 없으면 422 `replay_bar_required` |
+| POST `…/finish` | 평가 기간(스윙은 D90까지 — 규칙 청산·기준 규칙용)을 서버가 다 넣고 기존 채점, 그 뒤 마지막 창 끝까지 복기용 공개 |
+
+**멈춤 조건 계산**: `fill` = 지금 주문 그대로 서버 봉 전체로 엔진을 한 번 돌려 커서 뒤 첫 체결이 공개되는 자리(엔진이 봉 순서대로라 미래 체결을 앞당겨 보는 일 없음 — 멈춘 자리까지만 내려보냄). `near_line` = 대기 주문·손절(포지션 있을 때)이 판단 봉 고저 ± 0.3×ATR20(가격) 안에 **새로** 들어올 때. `session_end`/`day_end` = 그 창 마지막 봉, `next_open` = 다음 창 첫 판단 봉, `+1h`/`+4h` = 커서 + 시간.
+
+**의도 추가 (엔진 `practice_engine.py`)**
+- `move_order {order_id, price}`: 대기 주문(계획 진입·목표·내 지정가) 가격 변경, 다음 봉부터. 매수선을 현재가 이상으로(매도선을 이하로) 끌면 서버가 `cancel` + `buy/sell`(그 주문 수량, 지금 봉 종가)로 바꿔 기록.
+- `place_limit {side, fraction, price}`: 새 지정가 `L<seq>`. 포지션(없으면 계획) 방향과 같으면 진입(최대 보유 200% 안에서), 반대면 청산(보유한 만큼만, 목표와 같은 규칙). 현재가를 넘는 가격이면 즉시 매수·매도로 기록. 체결 출처 `limit`.
+- 채점: `execution.order_moves`·`new_limits` 추가, 하나라도 있으면 계획 준수 아님(손절 좁힘은 그대로 이탈 아님).
+- 통계: style 안에 `by_feed`(server / tradingview), `by_price_source`, `by_theme` 추가.
+
+**스윙(서버)**: 셋업 날(기존 스윙 모음, 국장·미장) 또는 무작위(테마 대장주, 코인 포함, 셋업 `none` — 기준 규칙은 "D0 종가 매수·1ATR 손절·10일 보유"). D0~D90 전부 토스 1분봉이 있으면 `toss_1m`(판단 봉 일·4시간·1시간), 아니면 `yahoo_1d`(판단 봉 일봉만, 차트 일·주봉만). 이평 청산용 D0 앞 일봉 80개는 판을 만들 때 넣음.
+
+**실데이터 자동 진행 확인** (임시 저장소, 판마다 계획 잠금 → 25% 수동 매수 → 지정가 추가 → 진입선 옮김 → `until [fill, near_line, session_end]` 반복 → 끝내기):
+- 국장 단타 한화에어로스페이스 2023-09-21(우주항공 1위): 체결에서 멈춤(D1 09:05 갭 진입 → 09:10 손절), 채점 실제 −1.30R / 계획 −0.92R, 이동 1·지정가 1 → 계획 이탈.
+- 코인 단타 ETH 2018-08-02: 진입 체결·평가 끝 청산, 채점·운 백분위 나옴.
+- 미장 단타(큰 움직임) IRDM 2025-12-10: 진입 → 지정가·목표 차례로 체결 → 평가 끝 청산, 실제 +2.36R / 계획 +2.00R.
+- 스윙: 국장 무작위(토스 1분봉 일봉 채점), 미장 RSI(2) 셋업(`yahoo_1d`), 코인 무작위, 국장 셋업 — 모두 일봉 채점·기준 규칙 R까지 나옴.
+- 응답 속도(spark): 출제 0.1초(처음 쓰는 종목은 토스 변환 +1.5초), 차트 240분봉 0.25초(코인 0.7초, 판마다 캐시), 끝내기 0.2~2초.

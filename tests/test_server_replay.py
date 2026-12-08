@@ -1,0 +1,269 @@
+"""Server replay (mobile): cursor, chart without future bars, step until, intents."""
+
+import json
+import math
+import random
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fractal_journal.config import Settings
+from fractal_journal.main import create_app
+from fractal_journal.minute_store import MinuteStore, write_month
+from fractal_journal.mobile_bank import MobileBank, daily_from_minutes
+from fractal_journal.practice_bank import FileProblemBank
+from fractal_journal.practice_models import PlanLevel
+from fractal_journal.practice_service import PracticeError, PracticeService
+from fractal_journal.practice_store import FilePracticeStore
+from fractal_journal.provider import FixtureOhlcvProvider
+from fractal_journal.server_replay import (
+    ServerIntentCreate,
+    ServerPlanCreate,
+    ServerReplay,
+    ServerSessionCreate,
+    StepRequest,
+)
+from fractal_journal.theme_leaders import DailyData
+
+START = date(2024, 3, 1)
+D0 = START + timedelta(days=30)
+TOKEN = "server-token"  # noqa: S105
+HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def _price(minute: int) -> float:
+    """Days before D0: noisy around 100. D0: down to 95 at 02:00 then up."""
+    d0_minute = 30 * 1440
+    if minute < d0_minute:
+        return 100 + 2 * math.sin(minute / 300)
+    m = minute - d0_minute
+    if m <= 120:
+        return 100 - 5 * m / 120
+    return min(95 + (m - 120) / 100, 120)
+
+
+def _store(root: Path) -> MinuteStore:
+    rows = []
+    for minute in range(33 * 1440):
+        base = int(datetime.combine(START, datetime.min.time(), UTC).timestamp())
+        p = _price(minute)
+        rows.append((base + minute * 60, p, p + 0.05, p - 0.05, p, 10.0))
+    by_month: dict[str, list] = {}
+    for row in rows:
+        by_month.setdefault(
+            datetime.fromtimestamp(row[0], UTC).strftime("%Y-%m"), []
+        ).append(row)
+    for key, part in by_month.items():
+        write_month(root, "crypto", "BTCUSDT", key, part)
+    store = MinuteStore(root)
+    store.write_coverage("crypto", "BTCUSDT")
+    daily = daily_from_minutes(rows, "crypto")
+    write_month(
+        root,
+        "daily",
+        "BTCUSDT",
+        "all",
+        [
+            (
+                int(datetime.combine(b.day, datetime.min.time(), UTC).timestamp()),
+                b.open,
+                b.high,
+                b.low,
+                b.close,
+                b.volume or 0,
+            )
+            for b in daily
+        ],
+    )
+    (root / "calendar.json").write_text("{}")
+    (root / "themes.json").write_text(json.dumps({"themes": []}))
+    return store
+
+
+class _OnlyD0(random.Random):
+    """rng whose crypto picks land on BTCUSDT / D0."""
+
+    def choice(self, seq):  # type: ignore[override]
+        items = list(seq)
+        if items and isinstance(items[0], date):
+            return D0
+        if "crypto" in items:
+            return "crypto"
+        return items[0]
+
+    def shuffle(self, x) -> None:  # type: ignore[override]
+        x.sort()
+
+
+@pytest.fixture
+def replay(tmp_path: Path) -> ServerReplay:
+    store = _store(tmp_path / "ms")
+    practice_store = FilePracticeStore(tmp_path / "data")
+    bank = FileProblemBank(tmp_path / "missing.json")
+    service = PracticeService(bank, practice_store)
+    return ServerReplay(
+        service,
+        practice_store,
+        MobileBank(store, DailyData(tmp_path / "ms")),
+        bank,
+        rng=_OnlyD0(),
+    )
+
+
+def _open_s() -> int:
+    return int(datetime.combine(D0, datetime.min.time(), UTC).timestamp())
+
+
+def _lock(replay: ServerReplay, **plan: object) -> str:
+    session = replay.create(
+        ServerSessionCreate(market="crypto", style="scalp", mode="random")
+    )
+    assert session.problem.day == D0
+    assert session.cursor_s == _open_s()
+    body = {
+        "trend": "up",
+        "today": "up",
+        "side": "long",
+        "entries": (PlanLevel(price=96.0, weight=100),),
+        "stop": 90.0,
+        "targets": (),
+        "decision_resolution": "5",
+        "horizon_days": 3,
+    } | plan
+    replay.lock_plan(session.session_id, ServerPlanCreate(**body))  # type: ignore[arg-type]
+    return session.session_id
+
+
+def test_chart_never_contains_bars_at_or_after_cursor(replay: ServerReplay) -> None:
+    sid = _lock(replay)
+    for res in ("1", "5", "15", "60", "240", "D", "W"):
+        chart = replay.chart(replay.get(sid), res)
+        assert chart.bars
+        assert all(bar[0] < _open_s() for bar in chart.bars), res
+        assert chart.history_count == len(chart.bars)
+    replay.step(sid, StepRequest(n=3))  # three 5-minute bars → 00:15
+    session = replay.get(sid)
+    assert session.cursor_s == _open_s() + 15 * 60
+    hourly = replay.chart(session, "60")
+    last = hourly.bars[-1]
+    assert last[0] == _open_s()
+    assert hourly.partial_last
+    # the forming hour only knows its first 15 minutes
+    assert last[3] == pytest.approx(_price(30 * 1440 + 14) - 0.05)
+    one = replay.chart(session, "1")
+    assert one.bars[-1][0] == _open_s() + 14 * 60
+    # session bars stored for the engine are the revealed ones only
+    assert max(row[0] for row in session.bars) == _open_s() + 14 * 60
+
+
+def test_step_until_fill_stops_on_the_fill_bar(replay: ServerReplay) -> None:
+    sid = _lock(replay)
+    result = replay.step(sid, StepRequest(until=("fill",), res="5"))
+    assert result.stopped_by == "fill"
+    assert [f.source for f in result.new_fills] == ["plan_entry"]
+    fill = result.new_fills[0]
+    assert fill.price == 96.0
+    cursor = result.session.cursor_s
+    assert cursor is not None
+    assert fill.time_s < cursor <= fill.time_s + 5 * 60  # the 5-minute bar holding it
+    assert result.chart is not None
+    assert all(bar[0] < cursor for bar in result.chart.bars)
+    # next until-fill: nothing pending except the stop, price rises → runs to the end
+    again = replay.step(sid, StepRequest(until=("fill", "session_end"), res="5"))
+    assert again.stopped_by == "session_end"
+    assert again.session.cursor_s == _open_s() + 86_400
+
+
+def test_drag_intents_and_finish_score(replay: ServerReplay) -> None:
+    sid = _lock(replay, entries=(PlanLevel(price=90.5, weight=100),), stop=89.0)
+    with pytest.raises(PracticeError):  # no bar revealed yet
+        replay.add_intent(sid, ServerIntentCreate(kind="buy", fraction=0.25))
+    replay.step(sid, StepRequest(n=1))
+    # drag the planned buy line above the price → fills now (cancel + buy)
+    session = replay.add_intent(
+        sid, ServerIntentCreate(kind="move_order", order_id="E1", price=150.0)
+    )
+    live = replay.practice.view(session).live
+    assert live is not None
+    assert live.position_units == pytest.approx(1.0)
+    assert not live.pending
+    # new sell limit above the price (exit line), then move it
+    session = replay.add_intent(
+        sid,
+        ServerIntentCreate(kind="place_limit", side="sell", fraction=0.5, price=101.0),
+    )
+    live = replay.practice.view(session).live
+    assert live is not None
+    order = live.pending[0]
+    assert order.kind == "target"
+    session = replay.add_intent(
+        sid, ServerIntentCreate(kind="move_order", order_id=order.order_id, price=100.5)
+    )
+    result = replay.step(sid, StepRequest(until=("fill",)))
+    assert result.stopped_by == "fill"
+    assert result.new_fills[0].price == 100.5
+    assert result.new_fills[0].source == "target"
+    finished = replay.finish(sid)
+    score = finished.score
+    assert score is not None
+    assert score.scored_resolution == "1"
+    # drag-to-fill is stored as cancel + manual buy; the later drag as a move
+    assert score.execution.order_moves == 1
+    assert score.execution.cancels == 1
+    assert score.execution.off_plan_fills == 1
+    assert score.execution.new_limits == 1
+    assert not score.execution.adherent
+    assert finished.cursor_s is not None
+    assert finished.cursor_s >= _open_s() + 3 * 86_400 - 60
+    review = replay.chart(finished, "5")
+    assert review.bars[-1][0] >= _open_s() + 3 * 86_400 - 300
+
+
+def test_step_requires_locked_plan(replay: ServerReplay) -> None:
+    session = replay.create(ServerSessionCreate(market="crypto", style="scalp"))
+    with pytest.raises(PracticeError):
+        replay.step(session.session_id, StepRequest(n=1))
+
+
+def test_api_routes_are_added_and_old_ones_unchanged(tmp_path: Path) -> None:
+    _store(tmp_path / "ms")
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data",
+            screenshot_dir=tmp_path / "data" / "screenshots",
+            api_token=TOKEN,
+            practice_bank_path=tmp_path / "missing.json",
+            mobile_store_dir=tmp_path / "ms",
+        ),
+        provider=FixtureOhlcvProvider(),
+    )
+    client = TestClient(app)
+    old = client.get("/api/practice/styles", headers=HEADERS)
+    assert old.status_code == 200
+    assert [s["enabled"] for s in old.json()] == [True, False]
+    assert client.get("/api/practice/server/options").status_code == 401
+    created = client.post(
+        "/api/practice/server/sessions",
+        json={"market": "crypto", "style": "scalp", "mode": "random"},
+        headers=HEADERS,
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    sid = body["session"]["session_id"]
+    assert body["session"]["feed"] == "server"
+    assert body["session"]["problem"]["market"] == "crypto"
+    assert body["session"]["server_options"]["mask_price"] is True
+    chart = client.get(
+        f"/api/practice/server/sessions/{sid}/chart?res=5", headers=HEADERS
+    )
+    assert chart.status_code == 200
+    cursor = chart.json()["cursor_s"]
+    assert all(bar[0] < cursor for bar in chart.json()["bars"])
+    step = client.post(
+        f"/api/practice/server/sessions/{sid}/step", json={"n": 1}, headers=HEADERS
+    )
+    assert step.status_code == 409
+    listing = client.get("/api/practice/server/sessions", headers=HEADERS)
+    assert [s["session_id"] for s in listing.json()] == [sid]

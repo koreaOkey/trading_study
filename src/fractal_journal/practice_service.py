@@ -120,6 +120,7 @@ class PracticeErrorCode(StrEnum):
     NO_STOP_INVALID = "no_stop_not_offered"
     CLIENT_OUTDATED = "client_update_required"
     NEED_MORE_BARS = "need_more_bars"
+    PRICE_REQUIRED = "price_required"
 
 
 _STATUS_422 = frozenset(
@@ -140,6 +141,7 @@ _STATUS_422 = frozenset(
         PracticeErrorCode.EXIT_RULE_INVALID,
         PracticeErrorCode.NO_STOP_INVALID,
         PracticeErrorCode.CLIENT_OUTDATED,
+        PracticeErrorCode.PRICE_REQUIRED,
     },
 )
 
@@ -220,6 +222,9 @@ def _live_input(session: PracticeSession, plan: TradePlan) -> SimulationInput:
     )
 
 
+live_input = _live_input  # server replay (mobile) reuses the live view input
+
+
 def live_state(session: PracticeSession) -> LiveState | None:
     if session.plan is None:
         return None
@@ -296,6 +301,12 @@ class _Collector:
             "adherent" if execution.adherent else "deviated"
         ].append(r)
         self.buckets["market"][session.problem.market].append(r)
+        self.buckets["feed"][session.feed].append(r)
+        self.buckets["price_source"][
+            session.problem.price_source or "tradingview_replay"
+        ].append(r)
+        if session.problem.leader is not None:
+            self.buckets["theme"][session.problem.leader.theme_label].append(r)
         self.buckets["day_type"][score.day_type.value].append(r)
         tags = set(plan.tags if plan is not None else ())
         tags.update(tag for intent in session.intents for tag in intent.tags)
@@ -386,6 +397,9 @@ def _style_stats(style: PracticeStyle, finished: list[PracticeSession]) -> Style
         ),
         by_exit_rule=_groups(b["exit_rule"]) if style is PracticeStyle.SWING else {},
         by_setup=collector.setup_stats(),
+        by_feed=_groups(b["feed"]),
+        by_price_source=_groups(b["price_source"]),
+        by_theme=_groups(b["theme"]),
     )
 
 
@@ -423,9 +437,16 @@ def _validate_intent(payload: IntentCreate, live: LiveState, plan: TradePlan) ->
             raise PracticeError(PracticeErrorCode.STOP_REQUIRED)
         if reducing and not ALLOW_PARTIAL_EXIT and payload.fraction < abs(position):
             raise PracticeError(PracticeErrorCode.PARTIAL_EXIT_DISABLED)
-    elif payload.kind == "cancel":
+    elif payload.kind in ("cancel", "move_order"):
         if payload.order_id not in {order.order_id for order in live.pending}:
             raise PracticeError(PracticeErrorCode.ORDER_NOT_PENDING)
+        if payload.kind == "move_order" and payload.price is None:
+            raise PracticeError(PracticeErrorCode.PRICE_REQUIRED)
+    elif payload.kind == "place_limit":
+        if payload.fraction is None:
+            raise PracticeError(PracticeErrorCode.FRACTION_REQUIRED)
+        if payload.price is None or payload.side is None:
+            raise PracticeError(PracticeErrorCode.PRICE_REQUIRED)
     elif payload.kind == "move_stop":
         if payload.stop is None:
             raise PracticeError(PracticeErrorCode.STOP_REQUIRED)
@@ -492,6 +513,12 @@ class PracticeService:
             skipped=session.skipped,
             score=session.score,
             day_type=session.problem.day_type if finished else None,
+            feed=session.feed,
+            cursor_s=session.cursor_s,
+            server_options=session.server_options,
+            issue_mode=session.problem.issue_mode,
+            leader=session.problem.leader,
+            price_source=session.problem.price_source,
         )
 
     @staticmethod
@@ -763,6 +790,8 @@ class PracticeService:
             fraction=payload.fraction,
             order_id=payload.order_id,
             stop=payload.stop,
+            price=payload.price,
+            side=payload.side,
             tags=tuple(tag.strip()[:40] for tag in payload.tags if tag.strip()),
             note=payload.note.strip(),
             replay_time_s=payload.replay.replay_time_s,

@@ -21,8 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from fractal_journal.minute_store import MinuteStore, Row, write_month  # noqa: E402
-from fractal_journal.mobile_bank import daily_from_minutes  # noqa: E402
+from fractal_journal.minute_store import MinuteStore, Row, write_month
+from fractal_journal.mobile_bank import daily_from_minutes
 
 BASE = "https://data.binance.vision/data/spot"
 DEFAULT_ROOT = Path.home() / ".cache/tradingview-fractal-replay-journal/minute_store"
@@ -50,7 +50,9 @@ def _rows(blob: bytes) -> list[Row]:
                 if not parts or not parts[0].isdigit():
                     continue
                 stamp = int(parts[0])
-                stamp = stamp // 1_000_000 if stamp >= MICROSECOND_FLOOR else stamp // 1000
+                stamp = (
+                    stamp // 1_000_000 if stamp >= MICROSECOND_FLOOR else stamp // 1000
+                )
                 o, h, lo, c, v = (float(x) for x in parts[1:6])
                 rows.append((stamp, o, h, lo, c, v))
     return rows
@@ -84,16 +86,25 @@ def main() -> int:
         rows: list[Row] = []
         day = date(today.year, today.month, 1)
         while day < today:
-            blob = _get(f"{BASE}/daily/klines/{symbol}/1m/{symbol}-1m-{day.isoformat()}.zip")
+            blob = _get(
+                f"{BASE}/daily/klines/{symbol}/1m/{symbol}-1m-{day.isoformat()}.zip"
+            )
             if blob is not None:
                 rows.extend(_rows(blob))
             day += timedelta(days=1)
         if rows:
-            write_month(args.root, "crypto", symbol, f"{today.year:04d}-{today.month:02d}", rows)
+            write_month(
+                args.root, "crypto", symbol, f"{today.year:04d}-{today.month:02d}", rows
+            )
             print(symbol, "이번 달", len(rows), flush=True)
         store.write_coverage("crypto", symbol)
         meta = store.meta("crypto", symbol) or {}
-        rows_all = store.read("crypto", symbol, int(meta.get("first_s") or 0), int(meta.get("last_s") or 0) + 60)
+        rows_all = store.read(
+            "crypto",
+            symbol,
+            int(meta.get("first_s") or 0),
+            int(meta.get("last_s") or 0) + 60,
+        )
         daily = daily_from_minutes(rows_all, "crypto")
         write_month(
             args.root,
@@ -101,7 +112,14 @@ def main() -> int:
             symbol,
             "all",
             [
-                (int(datetime.combine(b.day, datetime.min.time(), UTC).timestamp()), b.open, b.high, b.low, b.close, b.volume or 0.0)
+                (
+                    int(datetime.combine(b.day, datetime.min.time(), UTC).timestamp()),
+                    b.open,
+                    b.high,
+                    b.low,
+                    b.close,
+                    b.volume or 0.0,
+                )
                 for b in daily
             ],
         )

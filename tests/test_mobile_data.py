@@ -17,7 +17,11 @@ from fractal_journal.minute_store import (
     write_month,
 )
 from fractal_journal.mobile_bank import MobileBank, daily_from_minutes
-from fractal_journal.theme_leaders import DailyData, _pct_rank, leaders_on  # pyright: ignore[reportPrivateUsage]
+from fractal_journal.theme_leaders import (  # pyright: ignore[reportPrivateUsage]
+    DailyData,
+    _pct_rank,
+    leaders_on,
+)
 
 
 def _kr_line(day: date, hh: int, mm: int, price: float, volume: float) -> str:
@@ -106,7 +110,12 @@ def _daily_fixture(root: Path, n_days: int = 140) -> list[date]:
     start = date(2024, 1, 1)
     days = [start + timedelta(days=i) for i in range(n_days)]
     base = [rng.gauss(0, 0.01) for _ in days]
-    members = {"HHH.KS": (2.0, 1e6), "LLL.KS": (0.5, 5e6), "MMM.KS": (1.0, 2e6), "NNN.KS": (1.0, 3e6)}
+    members = {
+        "HHH.KS": (2.0, 1e6),
+        "LLL.KS": (0.5, 5e6),
+        "MMM.KS": (1.0, 2e6),
+        "NNN.KS": (1.0, 3e6),
+    }
     for sym, (k, vol) in members.items():
         price = 100.0
         rows = []
@@ -115,16 +124,21 @@ def _daily_fixture(root: Path, n_days: int = 140) -> list[date]:
             stamp = int(datetime.combine(day, datetime.min.time(), UTC).timestamp())
             rows.append((stamp, price, price, price, price, vol))
         write_month(root, "daily", sym, "all", rows)
-    (root / "calendar.json").write_text(json.dumps({"kr": [d.isoformat() for d in days]}))
+    (root / "calendar.json").write_text(
+        json.dumps({"kr": [d.isoformat() for d in days]})
+    )
     theme = {
         "key": "t1",
         "label": "테마1",
         "kr": [
-            {"sym": s, "code": s[:3], "name": s[:3], "tv": f"KRX:{s[:3]}"} for s in members
+            {"sym": s, "code": s[:3], "name": s[:3], "tv": f"KRX:{s[:3]}"}
+            for s in members
         ],
         "us": [],
     }
-    (root / "themes.json").write_text(json.dumps({"frozen_at": "2026-09-24", "themes": [theme]}))
+    (root / "themes.json").write_text(
+        json.dumps({"frozen_at": "2026-09-24", "themes": [theme]})
+    )
     return days
 
 
@@ -141,7 +155,14 @@ def test_leaders_use_only_days_before_d0(tmp_path: Path) -> None:
         series = data.by_day(sym)
         for day in days[130:]:
             row = series[day]
-            series[day] = (row[0], row[1] * 9, row[2] * 9, row[3] * 9, row[4] * 9, row[5] * 50)
+            series[day] = (
+                row[0],
+                row[1] * 9,
+                row[2] * 9,
+                row[3] * 9,
+                row[4] * 9,
+                row[5] * 50,
+            )
     again = leaders_on(data, theme, "kr", days[130])
     assert [(r.member.code, r.score) for r in again] == [
         (r.member.code, r.score) for r in rows
@@ -160,7 +181,9 @@ def test_issue_random_crypto_and_problem(tmp_path: Path) -> None:
         base = int(datetime.combine(day, datetime.min.time(), UTC).timestamp())
         for m in range(1440):
             price *= math.exp(rng.gauss(0, 0.001))
-            rows.append((base + m * 60, price, price * 1.001, price * 0.999, price, 1.0))
+            rows.append(
+                (base + m * 60, price, price * 1.001, price * 0.999, price, 1.0)
+            )
     by_month: dict[str, list] = {}
     for row in rows:
         key = datetime.fromtimestamp(row[0], UTC).strftime("%Y-%m")

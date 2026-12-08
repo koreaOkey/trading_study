@@ -106,8 +106,14 @@ class DailyData:
                 Theme(
                     key=t["key"],
                     label=t["label"],
-                    kr=tuple(Member(m["sym"], m["code"], m["name"], m.get("tv", "")) for m in t["kr"]),
-                    us=tuple(Member(m["sym"], m["code"], m["name"], m.get("tv", "")) for m in t["us"]),
+                    kr=tuple(
+                        Member(m["sym"], m["code"], m["name"], m.get("tv", ""))
+                        for m in t["kr"]
+                    ),
+                    us=tuple(
+                        Member(m["sym"], m["code"], m["name"], m.get("tv", ""))
+                        for m in t["us"]
+                    ),
                 )
                 for t in raw["themes"]
             )
@@ -138,7 +144,7 @@ class DailyData:
 
 
 def _pct_rank(values: dict[str, float]) -> dict[str, float]:
-    """pandas Series.rank(pct=True) with average ties."""
+    """Pandas Series.rank(pct=True) with average ties."""
     ordered = sorted(values.items(), key=lambda kv: kv[1])
     n = len(ordered)
     out: dict[str, float] = {}
@@ -257,7 +263,12 @@ def leaders_on(
     return sorted(
         (
             LeaderRow(
-                r.member, r.beta60, r.val60, r.beta_pct, r.val_pct, r.score,
+                r.member,
+                r.beta60,
+                r.val60,
+                r.beta_pct,
+                r.val_pct,
+                r.score,
                 rank_of.get(r.member.sym),
             )
             for r in rows

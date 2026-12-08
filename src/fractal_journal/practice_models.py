@@ -880,6 +880,10 @@ class StyleStats(BaseModel):
     mean_luck_percentile: float | None
     by_exit_rule: dict[str, GroupStats] = Field(default_factory=dict)
     by_setup: dict[str, SetupStats] = Field(default_factory=dict)
+    # Server replay (mobile) vs TradingView, bar source, theme of the leader.
+    by_feed: dict[str, GroupStats] = Field(default_factory=dict)
+    by_price_source: dict[str, GroupStats] = Field(default_factory=dict)
+    by_theme: dict[str, GroupStats] = Field(default_factory=dict)
 
 
 class PracticeStats(BaseModel):
