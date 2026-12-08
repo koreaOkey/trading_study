@@ -237,3 +237,36 @@ FluidTrades SMC Lite(`fluidtrades_smc_lite.pine`, MPL-2.0, 원작자 표기 유�
   - 코인 상단 배지와 멈춤 기록을 "장 끝"에서 "하루 끝"으로 바꿨다.
   - 빗금 구간이 110px보다 좁으면 "아직 공개 안 됨" 글자를 숨긴다.
   - 가까운 가격의 주문 라벨은 옆으로 엇갈려 놓는다.
+
+### 9.5 5단계 · 배포 초안 (승인 대기, 2026-12-08)
+
+지금 운영 중인 백엔드(127.0.0.1:8766, 프로세스는 12/8 이전 코드)에는 `/api/practice/server/*`·`/m/`이 없다(둘 다 404 확인).
+
+**권장안 A — 백엔드 하나 + tailnet 전용 HTTPS 포트 8443, 경로 두 개만**
+1. 앱 빌드(이미 됨, 다시 할 때): `cd ~/tradingview-fractal-replay-journal/mobile && ~/.nvm/versions/node/v22.22.2/bin/bun install && ~/.nvm/versions/node/v22.22.2/bin/bun run build` → `mobile/dist/` (같은 기기 안이라 복사 없음).
+2. 백엔드 재시작: `systemctl --user restart fractal-journal-backend.service`. 서비스 파일은 바꾸지 않는다. 설정은 기본값으로 충분하다(`TRFJ_MOBILE_STORE_DIR` 기본 `~/.cache/tradingview-fractal-replay-journal/minute_store` 7.7G 준비됨, `TRFJ_MOBILE_APP_DIR` 기본 `mobile/dist`). 재시작하는 몇 초 동안 맥북 확장 요청이 실패할 수 있다.
+3. tailnet 전용 노출:
+   ```
+   tailscale serve --bg --https=8443 --set-path /m http://127.0.0.1:8766/m
+   tailscale serve --bg --https=8443 --set-path /api/practice/server http://127.0.0.1:8766/api/practice/server
+   tailscale serve status        # 8443에 "Funnel on"이 없어야 함
+   ```
+   주소: `https://spark-bora.tailc0b13f.ts.net:8443/m/` (폰·아이패드에 Tailscale 로그인 필요). 처음 한 번 `…/m/#token=<TRFJ_SHARED_API_TOKEN>` 링크로 열면 토큰이 저장된다.
+   - **443은 Funnel이 켜져 있어 인터넷에 열리므로 443에 붙이지 않는다**(`/sns`·`/tv-hook`·`/retiree`와 같은 포트).
+   - 경로 두 개만 열어서 캡처·저널 등 나머지 API는 tailnet에도 노출하지 않는다. 모든 요청에 토큰이 필요하다.
+   - 되돌리기: `tailscale serve --https=8443 off` (또는 `--set-path … off`).
+
+**대안 B** — 새 systemd 서비스로 100.115.233.17:8789에 uvicorn을 하나 더 띄우는 방법(HTTP). 판 기록 폴더를 두 프로세스가 같이 쓰게 되고(메모리 캐시가 따로라 엇갈릴 수 있음) HTTPS가 아니라서 권하지 않는다.
+
+**데이터 갱신 cron 초안**(별도 승인)
+```
+# 공부방 모바일: Yahoo 일봉·거래일·테마 스냅샷 (대장주 계산용). 미장 토스 갱신(08:30) 뒤
+40 9 * * * cd $HOME/tradingview-fractal-replay-journal && timeout 1800 $HOME/.local/bin/uv run --with pandas --with pyarrow --with pyyaml python scripts/build_mobile_data.py >> $HOME/var/tradingview-fractal-replay-journal/mobile-data-cron.log 2>&1
+# 코인 1분봉 (바이낸스 일별 zip, 전날까지)
+20 9 * * * cd $HOME/tradingview-fractal-replay-journal && timeout 1800 $HOME/.local/bin/uv run python scripts/fetch_crypto_1m.py >> $HOME/var/tradingview-fractal-replay-journal/crypto-1m-cron.log 2>&1
+```
+토스 1분봉 변환은 cron이 필요 없다. 판을 낼 때 원본(`toss_1m_cache`)이 바뀌었으면 그 종목만 다시 변환한다(`MinuteStore.ensure_toss`). 미장 4년 백필(§3.2)은 따로 승인을 받는다.
+
+**승인 뒤 고칠 문서**
+- `~/claude-env/SERVICES.md`의 공부방 백엔드 줄에 다음을 덧붙인다: "12/8 모바일 서버 리플레이: `https://spark-bora.tailc0b13f.ts.net:8443/m/`(tailscale serve, tailnet 전용, 경로 `/m`·`/api/practice/server`만), 봉 저장소 `~/.cache/tradingview-fractal-replay-journal/minute_store`, cron 2줄".
+- 서비스 지도 `~/www/service-atlas/site/data.js`에 같은 내용을 넣는다.
