@@ -9,6 +9,7 @@ import { h, prefs, put, savePrefs, seg, signedR, toast, toastAction, toggle, ton
 import { Indicators } from "./indicators";
 import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
 import { DrawLayer, type Drawing } from "./drawings";
+import { headline } from "./verdict";
 import { newTicket, renderLists, renderTicket, type Body, type TicketContext, type TicketState } from "./ticket";
 import { rebuildTimeline, thumbnail, VIEW_LABEL, ViewRecorder, type ViewItem, type ViewKind, type ViewSnap } from "./views";
 
@@ -147,6 +148,10 @@ export class SessionScreen {
     if (s.phase === "issued") this.draft = this.initialDraft();
     this.refresh();
     if (s.phase === "finished") void this.loadTimeline();
+    if (s.phase === "issued" && this.draft && this.draft.trend == null) {
+      const big = this.bigRes();
+      if (big) void this.viewRes(big, `큰 흐름 보기 · ${RES_LABEL[big] ?? big}봉 (큰 흐름·오늘을 고르면 판단 봉으로)`);
+    }
   }
 
   private build(): void {
@@ -183,7 +188,8 @@ export class SessionScreen {
     this.sheetDrag(grab);
     this.sheetDrag(this.sheetRow);
     window.addEventListener("resize", this.onResize);
-    const stage = (this.stageEl = h("div", { class: "stage" }, box, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar));
+    this.progressEl = h("div", { class: "progress", role: "progressbar", "aria-label": "판 진행" });
+    const stage = (this.stageEl = h("div", { class: "stage" }, box, this.progressEl, this.overlay, this.planbar, this.tools, this.pop, this.menu, this.fsbar));
     this.sess = h("div", { class: "sess" }, this.header, stage, h("div", { class: "sheet-space" }), this.panel);
     put(this.root, this.sess);
     this.cv = new ChartView(box, layer, bubble, future, {
@@ -1294,6 +1300,64 @@ export class SessionScreen {
     };
   }
 
+  /** Row [매수/롱]: tap = 주문표; long press = pick 25·50·75·100% first (§10 item 10). */
+  private sideButton(side: "buy" | "sell", done: boolean): HTMLElement {
+    let timer = 0;
+    let long = false;
+    const el = h(
+      "button",
+      {
+        type: "button",
+        class: `btn ${side}`,
+        disabled: done,
+        title: "길게 누르면 비중 고르기",
+        onclick: () => {
+          if (long) return void (long = false);
+          this.openTicket(side);
+        },
+      },
+      side === "buy" ? "매수/롱" : "매도/숏",
+      h("small", { class: "sz" }, pct(this.tk.fraction)),
+    );
+    el.addEventListener("pointerdown", () => {
+      long = false;
+      timer = window.setTimeout(() => {
+        long = true;
+        navigator.vibrate?.(10);
+        this.sizePicker(side, el);
+      }, 500);
+    });
+    for (const t of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(t, () => window.clearTimeout(timer));
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    return el;
+  }
+
+  private sizePicker(side: "buy" | "sell", anchor: HTMLElement): void {
+    const close = () => (this.menu.hidden = true);
+    put(
+      this.menu,
+      h("div", { class: "menu-head" }, `${side === "buy" ? "매수/롱" : "매도/숏"} 비중 (계획 대비)`),
+      h(
+        "div",
+        { class: "menu-grid four" },
+        ...[0.25, 0.5, 0.75, 1].map((f) =>
+          h("button", { type: "button", class: `${side}${Math.abs(this.tk.fraction - f) < 1e-6 ? " on" : ""}`, onclick: () => {
+            close();
+            this.tk.fraction = f;
+            savePrefs({ size: f });
+            this.openTicket(side);
+          } }, pct(f)),
+        ),
+      ),
+    );
+    this.menu.hidden = false;
+    const stage = this.stageEl.getBoundingClientRect();
+    const a = anchor.getBoundingClientRect();
+    const w = this.menu.offsetWidth;
+    this.menu.style.left = `${Math.max(6, Math.min(stage.width - w - 6, a.left - stage.left + a.width / 2 - w / 2))}px`;
+    this.menu.style.top = `${Math.max(6, a.top - stage.top - this.menu.offsetHeight - 10)}px`;
+  }
+
   /** [매수/롱][매도/숏] in the row: open the 주문표 at half height with that side. */
   private openTicket(side: "buy" | "sell"): void {
     this.stopAuto();
@@ -1521,9 +1585,11 @@ export class SessionScreen {
     const setup = s.problem.setup;
     const choice = setup?.stops[0];
     const noStop = choice?.key === "none";
-    let stop: number | null = this.space.round(cur - (s.style === "swing" ? 1 : 0.5) * this.atr());
+    // §10 item 8: prices only — entry = now, stop = 1 ATR below, target = 2R (views stay empty).
+    let stop: number | null = this.space.round(cur - this.atr());
     if (choice?.ratio) stop = this.space.round(cur * choice.ratio);
     if (noStop) stop = null;
+    const target = stop != null && stop < cur ? this.space.round(cur + 2 * (cur - stop)) : null;
     const horizon = setup?.default_horizon ?? s.preset.default_horizon;
     return {
       trend: null,
@@ -1532,12 +1598,40 @@ export class SessionScreen {
       entries: [this.space.round(cur)],
       stop,
       noStop,
-      targets: [],
+      targets: target != null ? [target] : [],
       decision: this.view.server.decision_resolutions.includes(this.res)
         ? this.res
         : this.view.server.decision_resolutions[0] ?? "5",
       exit: setup?.recommend_trend_exit && s.preset.trend_exits[0] ? `r:${s.preset.trend_exits[0]}` : `h:${horizon}`,
     };
+  }
+
+  /** §10 item 7: the big-picture bars while choosing 큰 흐름, then the decision bars. */
+  private autoRes: "big" | "done" | null = null;
+
+  private bigRes(): string | null {
+    const offered = this.view.server.chart_resolutions;
+    const want = this.view.session.style === "swing" ? ["W", "D"] : ["240", "60"];
+    return want.find((r) => offered.includes(r)) ?? null;
+  }
+
+  private async viewRes(res: string, note: string): Promise<void> {
+    if (!this.view.server.chart_resolutions.includes(res)) return;
+    this.autoRes = this.autoRes ?? "big";
+    if (res !== this.res) {
+      this.res = res;
+      await this.run(() => this.loadChart());
+      this.refresh();
+    }
+    toast(note, "info");
+  }
+
+  private pickView(draft: Draft): void {
+    this.setDraft(draft);
+    if (this.autoRes === "big" && draft.trend != null && draft.today != null) {
+      this.autoRes = "done";
+      void this.viewRes(draft.decision, `판단 봉 ${RES_LABEL[draft.decision] ?? draft.decision}으로 돌아왔습니다`);
+    }
   }
 
   private setDraft(draft: Draft): void {
@@ -1729,8 +1823,38 @@ export class SessionScreen {
     );
   }
 
+  /** §10 item 9: a thin D0→end bar under the header: where the cursor is, fill dots. */
+  private progressEl!: HTMLElement;
+
+  private renderProgress(): void {
+    const s = this.view.session;
+    const el = this.progressEl;
+    const first = s.problem.windows[0];
+    const end = this.view.server.last_cursor_s ?? this.view.server.hold_end_s;
+    if (s.phase === "issued" || !first || end == null) {
+      el.hidden = true;
+      return;
+    }
+    const start = Date.parse(first.open_utc) / 1000;
+    const span = Math.max(1, end - start);
+    const at = (t: number) => `${Math.max(0, Math.min(100, ((t - start) / span) * 100))}%`;
+    const cursor = this.reviewItem?.cursor_s ?? s.cursor_s ?? start;
+    const fills = (s.phase === "finished" ? s.score?.live?.fills : s.live?.fills) ?? [];
+    const bar = h("div", { class: "pg-done" });
+    bar.style.width = at(cursor);
+    const dots = fills.map((f) => {
+      const d = h("span", { class: `pg-dot ${f.units > 0 ? "buy" : "sell"}`, title: `${f.units > 0 ? "매수" : "매도"} ${this.space.fmt(this.space.disp(f.price))}` });
+      d.style.left = at(f.time_s);
+      return d;
+    });
+    el.hidden = false;
+    el.setAttribute("aria-valuenow", String(Math.round(((cursor - start) / span) * 100)));
+    el.replaceChildren(bar, ...dots);
+  }
+
   private refresh(): void {
     this.drawState();
+    this.renderProgress();
     this.renderPlanBar();
     this.renderRow();
     const phase = this.view.session.phase;
@@ -1842,13 +1966,13 @@ export class SessionScreen {
           "div",
           { class: "field" },
           h("span", { class: "k" }, s.style === "scalp" ? "큰 흐름 (4시간·1시간)" : "큰 흐름 (주·일봉)"),
-          seg(VIEW_TREND, d.trend, (v) => this.setDraft({ ...d, trend: v })),
+          seg(VIEW_TREND, d.trend, (v) => this.pickView({ ...d, trend: v })),
         ),
         h(
           "div",
           { class: "field" },
           h("span", { class: "k" }, s.style === "scalp" ? "오늘 (D0 종가 vs 시가)" : "앞으로"),
-          seg(VIEW_TREND, d.today, (v) => this.setDraft({ ...d, today: v })),
+          seg(VIEW_TREND, d.today, (v) => this.pickView({ ...d, today: v })),
         ),
         h(
           "div",
@@ -1983,8 +2107,8 @@ export class SessionScreen {
           h("span", { class: tone(live?.realized_r) }, signedR(live?.realized_r ?? 0, 1)),
         ),
         ...this.playButtons("btn", done),
-        h("button", { type: "button", class: "btn buy", disabled: done, onclick: () => this.openTicket("buy") }, "매수/롱"),
-        h("button", { type: "button", class: "btn sell", disabled: done, onclick: () => this.openTicket("sell") }, "매도/숏"),
+        this.sideButton("buy", done),
+        this.sideButton("sell", done),
       );
       return;
     }
@@ -2100,7 +2224,9 @@ export class SessionScreen {
         : null;
     const big3 = (label: string, value: string, cls = "") =>
       h("div", { class: "stat" }, h("span", {}, label), h("b", { class: cls }, value));
+    const line = headline(score);
     put(this.sheetBody, 
+      line ? h("p", { class: `verdict ${tone(ex?.diff_r)}` }, line) : null,
       this.section(
         "채점",
         h(

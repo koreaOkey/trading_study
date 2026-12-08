@@ -245,7 +245,8 @@ export class Indicators {
         def.key,
         chart.addSeries(LineSeries, {
           color: def.color,
-          lineWidth: def.width,
+          // phones: a touch thinner (§10 item 11)
+          lineWidth: (window.innerWidth < 700 ? Math.max(1, def.width - 1) : def.width) as 1 | 2 | 3 | 4,
           lineStyle: def.style,
           title: "",
           ...quiet,

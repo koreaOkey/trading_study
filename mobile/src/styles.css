@@ -394,3 +394,17 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .handle.buy.trig .chip, .handle.sell.trig .chip { background: transparent; border: 1.5px dashed currentColor; }
 .handle.buy.trig .chip { color: var(--up); text-shadow: 0 0 3px var(--screen); }
 .handle.sell.trig .chip { color: var(--down); text-shadow: 0 0 3px var(--screen); }
+
+/* §10 ③ */
+.progress { position: absolute; z-index: 6; top: 0; left: 0; right: 0; height: 4px; background: color-mix(in srgb, var(--line) 70%, transparent); pointer-events: none; }
+.progress .pg-done { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+.progress .pg-dot { position: absolute; top: -2px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; border: 1px solid var(--screen); }
+.progress .pg-dot.buy { background: var(--up); }
+.progress .pg-dot.sell { background: var(--down); }
+.sheet-row .btn.buy, .sheet-row .btn.sell { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+.sheet-row .btn .sz { font-size: 10px; opacity: .85; font-weight: 600; }
+.menu-grid.four { grid-template-columns: repeat(4, 1fr); }
+.menu-grid button.on { outline: 2px solid var(--ink); outline-offset: 1px; }
+.verdict { margin: 4px 0 8px; padding: 9px 12px; border-radius: 10px; background: var(--chip); font-weight: 700; font-size: 14px; line-height: 1.4; border-left: 4px solid var(--muted); }
+.verdict.up { border-left-color: var(--up); }
+.verdict.down { border-left-color: var(--down); }

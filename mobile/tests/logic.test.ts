@@ -177,3 +177,21 @@ describe("조건부 lines (OKX §10 ②)", () => {
     expect(dropOutcome({ ...trig, id: "pos", kind: "pos", trigger: false }, 120, 100, 1)).toBe("move");
   });
 });
+
+import { headline } from "../src/verdict";
+
+describe("채점 한 줄 결론 (§10 item 12)", () => {
+  const big = (correct: boolean | null) => ({ trend: "up", today: "up", d0: { correct, actual_move_atr: 0.5 }, followups: [], conclusion_days: 1, conclusion_held: null });
+  const ex = (o: Partial<Record<string, unknown>>) => ({ actual_r: 0, plan_r: 0, diff_r: 0, off_plan_fills: 0, stop_widened: 0, stop_tightened: 0, cancels: 0, adherent: true, traded: true, order_moves: 0, new_limits: 0, ...o });
+  test("better than plan by touching the trade, direction call wrong", () => {
+    expect(headline({ execution: ex({ actual_r: -0.11, plan_r: -0.41, diff_r: 0.3, adherent: false }), big_picture: big(false) } as never)).toBe(
+      "계획보다 0.3R 잘함 · 손댄 매매가 손실을 줄임 · 오늘 방향 예상은 틀림",
+    );
+  });
+  test("kept the plan", () => {
+    expect(headline({ execution: ex({ actual_r: 0.7, plan_r: 0.7, diff_r: 0 }), big_picture: big(true) } as never)).toBe("계획대로 매매함 · 오늘 방향 예상은 맞음");
+  });
+  test("worse, gave profit back", () => {
+    expect(headline({ execution: ex({ actual_r: 0.2, plan_r: 1.0, diff_r: -0.8, adherent: false }), big_picture: big(null) } as never)).toBe("계획보다 0.8R 못함 · 손댄 매매가 이익을 줄임");
+  });
+});

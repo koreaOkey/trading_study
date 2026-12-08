@@ -161,9 +161,20 @@ const DEFAULT_PREFS: Prefs = {
   acct: true,
 };
 
+const PHONE_IND = { ich: false, vp: false, lower: false };
+const phone = (): boolean => typeof window !== "undefined" && window.innerWidth < 700;
+
 export function prefs(): Prefs {
   try {
-    return { ...DEFAULT_PREFS, ...(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs>) };
+    const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs> & { indV?: number };
+    // §10 item 11 (12/8): phones start with the moving averages only; 일목·거래량
+    //프로필·거래량/RSI are chips. Applied once to phones that saved the old default.
+    if (saved.indV !== 2 && phone()) {
+      const next = { ...saved, ind: { ...PHONE_IND }, indV: 2 };
+      localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+      return { ...DEFAULT_PREFS, ...next };
+    }
+    return { ...DEFAULT_PREFS, ...saved };
   } catch {
     return { ...DEFAULT_PREFS };
   }
