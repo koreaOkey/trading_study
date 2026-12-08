@@ -38,18 +38,20 @@ export interface Marker {
   text: string;
 }
 
+interface DragState {
+  handle: Handle;
+  origin: number;
+  pointer: number;
+  last: DragText | null;
+  x: number; // last finger position (client), to re-describe as new bars arrive
+  y: number;
+}
+
 interface Handle {
   line: Line;
   pl: IPriceLine;
   el: HTMLElement;
   text: HTMLElement;
-}
-
-interface Drag {
-  handle: Handle;
-  origin: number;
-  pointer: number;
-  last: DragText | null;
 }
 
 export const css = (name: string): string =>
@@ -70,7 +72,7 @@ export class ChartView {
   readonly candles: ISeriesApi<"Candlestick">;
   private readonly markers: ISeriesMarkersPluginApi<Time>;
   private readonly handles = new Map<string, Handle>();
-  private drag: Drag | null = null;
+  private drag: DragState | null = null;
   private avg: IPriceLine | null = null;
   private data: CandlestickData<Time>[] = [];
   private showFuture = true;
@@ -349,7 +351,7 @@ export class ChartView {
     e.stopPropagation();
     this.pressEnd();
     this.hooks.onDragStart();
-    this.drag = { handle, origin: handle.line.price, pointer: e.pointerId, last: null };
+    this.drag = { handle, origin: handle.line.price, pointer: e.pointerId, last: null, x: e.clientX, y: e.clientY };
     try {
       handle.el.setPointerCapture(e.pointerId);
     } catch {
@@ -363,8 +365,23 @@ export class ChartView {
   private dragMove(e: PointerEvent): void {
     const drag = this.drag;
     if (!drag || e.pointerId !== drag.pointer) return;
+    this.dragAt(drag, e.clientX, e.clientY);
+  }
+
+  /** Bars moved on while a line is held (drag-while-playing): redo the bubble at the same finger spot. */
+  redrag(): void {
+    if (this.drag) this.dragAt(this.drag, this.drag.x, this.drag.y);
+  }
+
+  get dragging(): boolean {
+    return this.drag != null;
+  }
+
+  private dragAt(drag: DragState, clientX: number, clientY: number): void {
+    drag.x = clientX;
+    drag.y = clientY;
     const rect = this.box.getBoundingClientRect();
-    const y = e.clientY - rect.top;
+    const y = clientY - rect.top;
     const raw = this.snap?.(y) ?? this.candles.coordinateToPrice(y);
     if (raw == null) return;
     const text = this.hooks.describe(drag.handle.line, raw, drag.origin);
@@ -376,7 +393,7 @@ export class ChartView {
     this.bubble.textContent = text.text;
     this.bubble.className = `bubble${text.outcome === "fill" ? " fill" : ""}${text.outcome === "nohold" ? " warn" : ""}`;
     const w = this.bubble.offsetWidth;
-    this.bubble.style.left = `${Math.max(6, Math.min(rect.width - w - 6, e.clientX - rect.left - w / 2))}px`;
+    this.bubble.style.left = `${Math.max(6, Math.min(rect.width - w - 6, clientX - rect.left - w / 2))}px`;
     this.bubble.style.top = `${Math.max(4, y - 52)}px`;
   }
 

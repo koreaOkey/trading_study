@@ -113,6 +113,7 @@ interface Prefs {
   maskDate: boolean;
   maskPrice: string;
   size: number; // sheet-row 매수·매도 fraction
+  dragPlay: boolean; // auto / fast-forward keeps running while an order line is dragged
 }
 
 const PREFS_KEY = "trfj.prefs";
@@ -131,6 +132,7 @@ const DEFAULT_PREFS: Prefs = {
   maskDate: false,
   maskPrice: "crypto",
   size: 0.25,
+  dragPlay: false,
 };
 
 export function prefs(): Prefs {

@@ -189,7 +189,11 @@ export class SessionScreen {
       onDrop: (line, drop, origin) => this.drop(line, drop.price, origin),
       onCancel: (line) => this.cancelLine(line),
       onLongPress: (price, x, y) => this.openMenu(price, x, y),
-      onDragStart: () => this.stopAuto(),
+      // Default: holding a line pauses play. With 끄는 동안 진행 계속, play goes on
+      // (the server decides the fill at its own cursor when the line is let go).
+      onDragStart: () => {
+        if (!(prefs().dragPlay && this.view.session.phase === "trading")) this.stopAuto();
+      },
     });
     this.ind = new Indicators(this.cv.chart, this.view.session.problem.market, this.cv.candles);
     this.ind.setResolution(this.res);
@@ -581,7 +585,11 @@ export class SessionScreen {
     if (s.phase === "issued" && this.draft) {
       this.cv.setLines(draftLines(this.draft));
     } else if (s.phase === "trading" && live) {
-      this.cv.setLines(this.view.server.at_end ? [] : linesFromLive(live, this.space));
+      const lines = this.view.server.at_end ? [] : linesFromLive(live, this.space);
+      // A move sent while play goes on: keep the line where it was dropped until the server answers.
+      const pend = this.pendingMove;
+      this.cv.setLines(pend ? lines.map((l) => (l.id === pend.id ? { ...l, price: pend.price } : l)) : lines);
+      this.cv.redrag();
     } else {
       this.cv.setLines([]);
     }
@@ -665,8 +673,14 @@ export class SessionScreen {
     this.log = this.log.slice(0, 8);
   }
 
+  private pendingMove: { id: string; price: number } | null = null;
+
   private intent(body: Record<string, unknown>, restore?: () => void): void {
     this.stopAuto();
+    this.send(body, restore);
+  }
+
+  private send(body: Record<string, unknown>, restore?: () => void): void {
     void this.run(async () => {
       try {
         const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
@@ -812,11 +826,50 @@ export class SessionScreen {
       return;
     }
     const restore = () => this.cv.restore(line.id, origin);
+    if (this.auto && prefs().dragPlay) {
+      this.dropWhilePlaying(line, price, restore);
+      return;
+    }
     if (line.kind === "stop") {
       this.intent({ kind: "move_stop", stop: this.space.real(price) }, restore);
     } else {
       this.intent({ kind: "move_order", order_id: line.id, price: this.space.real(price) }, restore);
     }
+  }
+
+  /**
+   * Drop during auto play: play keeps going. The move is queued behind the step
+   * already in flight, so the server may apply it a bar (or a few) later than the
+   * screen showed; it decides the fill at its own cursor and we say so.
+   */
+  private dropWhilePlaying(line: Line, price: number, restore: () => void): void {
+    const shown = this.view.session.cursor_s;
+    const body =
+      line.kind === "stop"
+        ? { kind: "move_stop", stop: this.space.real(price) }
+        : { kind: "move_order", order_id: line.id, price: this.space.real(price) };
+    this.pendingMove = { id: line.id, price };
+    void this.run(async () => {
+      try {
+        const before = this.view.session.live?.fills.length ?? 0;
+        const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
+        this.pendingMove = null;
+        this.apply(view);
+        const at = view.session.cursor_s;
+        if (at !== shown) {
+          const filled = (view.session.live?.fills.length ?? 0) > before;
+          toast(
+            `놓는 사이 봉이 넘어가 서버 시각 ${this.cursorLabel(at)} 현재가 기준으로 처리했습니다${filled ? " · 바로 체결" : ""}`,
+            "info",
+          );
+        }
+      } catch (error) {
+        this.pendingMove = null;
+        restore();
+        this.refresh();
+        throw error;
+      }
+    });
   }
 
   private cancelLine(line: Line): void {
@@ -1241,7 +1294,7 @@ export class SessionScreen {
       h(
         "details",
         { class: "gear" },
-        h("summary", {}, `⚙ 빨리 감기 · ${SPEEDS[p.speed]?.label ?? ""} · 멈춤: ${stops.join("·")}`),
+        h("summary", {}, `⚙ 빨리 감기 · ${SPEEDS[p.speed]?.label ?? ""} · 멈춤: ${stops.join("·")}${p.dragPlay ? " · 끄는 중 계속" : ""}`),
         seg(
           Object.entries(SPEEDS).map(([k, v]) => [k, v.label] as const),
           p.speed,
@@ -1253,6 +1306,7 @@ export class SessionScreen {
           { class: "row wrap" },
           h("span", { class: "chipnote" }, "체결되면 멈춤"),
           toggle("선 가까이 오면 멈춤", p.near, (v) => (savePrefs({ near: v }), this.refresh())),
+          toggle("끄는 동안 진행 계속", p.dragPlay, (v) => (savePrefs({ dragPlay: v }), this.refresh())),
           crypto || daily
             ? null
             : toggle("새 장이면 멈춤", p.newDay, (v) => (savePrefs({ newDay: v }), this.refresh())),
