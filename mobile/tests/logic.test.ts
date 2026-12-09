@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { clampStop, describeDrag, dropOutcome, lineLabel, linesFromLive, type Line } from "../src/orders";
+import { clampStop, describeDrag, dropOutcome, lineLabel, linesFromLive, quickDrop, type Line } from "../src/orders";
 import { draftLines, draftPayload, draftProblem, flipSide, weights, type Draft } from "../src/plan";
 import { DayIndex, PriceSpace, chartTime, krTick, roundTo, tzOffset } from "../src/ticks";
 import type { LiveState } from "../src/types";
@@ -207,5 +207,76 @@ describe("진행 중 판 7일 숨김 (§10 item 13)", () => {
     expect(shown.map((r) => r.session_id)).toEqual(["2026-12-07T00:00:00Z", "2026-12-01T01:00:00Z"]);
     expect(hidden).toBe(1);
     expect(rows.length).toBe(3);
+  });
+});
+
+describe("빠른 주문선 (quickDrop)", () => {
+  const space = new PriceSpace("kr", false, null);
+  const ctx = (over: Partial<Parameters<typeof quickDrop>[2]> = {}) => ({
+    space,
+    current: 48_650,
+    held: 0,
+    planSign: 1 as const,
+    fraction: 0.25,
+    firstBar: true,
+    bar: { high: 49_000, low: 48_500 },
+    ...over,
+  });
+
+  test("buy line dragged up through the price buys now; left below it is a limit", () => {
+    const now = quickDrop("buy", 48_700, ctx());
+    expect(now.outcome).toBe("fill");
+    expect(now.now).toBe(true);
+    expect(now.text).toContain("놓으면 지금 매수 48,650 · 25%");
+    expect(now.body).toEqual({ kind: "place_limit", side: "buy", fraction: 0.25, price: 48_700 });
+    const lim = quickDrop("buy", 48_000, ctx());
+    expect(lim.outcome).toBe("move");
+    expect(lim.now).toBe(false);
+    expect(lim.text).toContain("지정가 매수 25% 48,000");
+    expect(lim.body?.price).toBe(48_000);
+    // inside the finished bar: waits for the next bar and says how to buy now
+    expect(quickDrop("buy", 48_550, ctx()).text).toContain("다음 봉이 닿으면 체결");
+  });
+
+  test("sell line dragged down closes what is held (capped at the holding)", () => {
+    const d = quickDrop("sell", 48_600, ctx({ held: 1, fraction: 0.25 }));
+    expect(d.outcome).toBe("fill");
+    expect(d.text).toContain("지금 매도");
+    expect(d.text).toContain("(청산)");
+    const all = quickDrop("sell", 48_600, ctx({ held: 0.5, fraction: 1 }));
+    expect(all.size).toBe(0.5);
+    expect(all.text).toContain("50%");
+    // above the price with a long held: a take-profit limit
+    const tp = quickDrop("sell", 49_300, ctx({ held: 1 }));
+    expect(tp.outcome).toBe("move");
+    expect(tp.text).toContain("(청산)");
+  });
+
+  test("flat long plan: a sell limit above would never fill; a sell now opens a short (주문표 rule)", () => {
+    const dead = quickDrop("sell", 49_300, ctx());
+    expect(dead.outcome).toBe("nohold");
+    expect(dead.body).toBeNull();
+    const short = quickDrop("sell", 48_600, ctx());
+    expect(short.outcome).toBe("fill");
+    expect(short.text).toContain("계획 반대 진입");
+    // short plan mirrors it
+    expect(quickDrop("buy", 48_000, ctx({ planSign: -1 })).outcome).toBe("nohold");
+    expect(quickDrop("sell", 49_300, ctx({ planSign: -1 })).outcome).toBe("move");
+  });
+
+  test("200% cap, zero size, before the first bar", () => {
+    expect(quickDrop("buy", 48_700, ctx({ held: 2 })).outcome).toBe("nohold");
+    expect(quickDrop("buy", 48_700, ctx({ held: 1.9, fraction: 0.25 })).size).toBeCloseTo(0.1);
+    expect(quickDrop("buy", 48_700, ctx({ fraction: 0 })).outcome).toBe("nohold");
+    const pre = quickDrop("buy", 48_700, ctx({ firstBar: false }));
+    expect(pre.outcome).toBe("move");
+    expect(pre.now).toBe(false);
+    expect(pre.text).toContain("첫 봉 시가가 넘으면");
+  });
+
+  test("label", () => {
+    const line: Line = { id: "QB", kind: "buy", price: 1, fraction: 0.5, exit: false, removable: false, quick: true };
+    expect(lineLabel(line, space, 0)).toBe("빠른 매수 50%");
+    expect(lineLabel({ ...line, kind: "sell" }, space, 0)).toBe("빠른 매도 50%");
   });
 });

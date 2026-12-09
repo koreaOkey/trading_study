@@ -237,3 +237,42 @@ def test_leader_pick_is_random_among_top_three(tmp_path: Path) -> None:
         picked.add(pick.code)
     assert picked == leaders
     assert len(leaders) >= 2  # noqa: PLR2004
+
+
+def test_problem_needs_minutes_before_d0(tmp_path: Path) -> None:
+    """A cache that (almost) starts on D0 would open an empty chart: not issued."""
+    store = MinuteStore(tmp_path)
+    start = date(2024, 3, 1)
+    gap_day = start + timedelta(days=29)  # the day before D0 keeps 10 minutes only
+    rows = []
+    for d in range(40):
+        day = start + timedelta(days=d)
+        base = int(datetime.combine(day, datetime.min.time(), UTC).timestamp())
+        for m in range(10 if day == gap_day else 1440):
+            p = 100.0 + d + m / 1440
+            rows.append((base + m * 60, p, p * 1.001, p * 0.999, p, 1.0))
+    by_month: dict[str, list] = {}
+    for row in rows:
+        key = datetime.fromtimestamp(row[0], UTC).strftime("%Y-%m")
+        by_month.setdefault(key, []).append(row)
+    for key, month_rows in by_month.items():
+        write_month(tmp_path, "crypto", "BTCUSDT", key, month_rows)
+    store.write_coverage("crypto", "BTCUSDT")
+    (tmp_path / "calendar.json").write_text("{}")
+    (tmp_path / "themes.json").write_text(json.dumps({"themes": []}))
+    bank = MobileBank(store, DailyData(tmp_path))
+    pick = None
+    for seed in range(200):
+        pick = bank.pick_random("crypto", random.Random(seed), frozenset())
+        if pick is not None and pick.day == gap_day + timedelta(days=1):
+            break
+    assert pick is not None
+    assert pick.day == gap_day + timedelta(days=1)
+    assert bank.to_problem(pick) is None
+    ok = next(
+        p
+        for s in range(200)
+        if (p := bank.pick_random("crypto", random.Random(s), frozenset())) is not None
+        and p.day == gap_day + timedelta(days=4)
+    )
+    assert bank.to_problem(ok) is not None

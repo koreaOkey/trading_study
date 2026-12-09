@@ -7,7 +7,7 @@ import { ApiError, api, apiBlobUrl, message, offline, stream } from "./api";
 import { ChartView, type Marker } from "./chart";
 import { h, prefs, put, savePrefs, seg, signedR, toast, toastAction, toggle, tone } from "./dom";
 import { Indicators } from "./indicators";
-import { describeDrag, lineLabel, linesFromLive, pct, type Line } from "./orders";
+import { describeDrag, lineLabel, linesFromLive, pct, QUICK_BUY, QUICK_SELL, quickDrop, type DragText, type Line } from "./orders";
 import { DrawLayer, type Drawing } from "./drawings";
 import { headline } from "./verdict";
 import { startNew } from "./newgame";
@@ -201,13 +201,14 @@ export class SessionScreen {
     put(this.root, this.sess);
     this.cv = new ChartView(box, layer, bubble, future, {
       describe: (line, raw, origin) => {
+        if (line.quick) return this.quick(line, raw);
         if (line.kind === "pos") return this.describePos(raw, origin);
         if (!line.plan && !this.ordersOpen()) {
           return { outcome: "nohold", price: origin, text: "첫 봉을 넘긴 뒤 주문을 옮길 수 있습니다 · 한 봉 ▶" };
         }
-        return describeDrag(line, raw, this.dragContext(origin));
+        return describeDrag(line, raw, this.dragContext(origin, line));
       },
-      label: (line) => lineLabel(line, this.space, this.holding()),
+      label: (line) => lineLabel(line, this.space, this.holding(line)),
       onDrop: (line, drop, origin) => this.drop(line, drop.price, origin),
       onCancel: (line) => this.cancelLine(line),
       onLongPress: (price, x, y) => this.openMenu(price, x, y),
@@ -238,6 +239,11 @@ export class SessionScreen {
       lock: (on) => this.cv.lock(on),
     });
     this.cv.snap = (y) => this.draw.snap(y);
+    this.cv.quickPrice = (buy, raw, cur) => {
+      const tick = this.space.tick(cur);
+      const p = this.space.round(raw);
+      return buy ? Math.min(p, this.space.round(cur - tick)) : Math.max(p, this.space.round(cur + tick));
+    };
     this.cv.onData = (data) => {
       this.ind.update(data);
       this.draw.setData(data, barSeconds(this.res));
@@ -544,17 +550,24 @@ export class SessionScreen {
     return { symbol: open && !!o?.mask_symbol, date: open && !!o?.mask_date };
   }
 
+  /** Long side for stop/exit rules: the position when there is one (a 빠른 매수 in a short
+   * plan makes a long), else the plan. */
   private long(): boolean {
+    const units = this.view.session.live?.position_units ?? 0;
+    if (units !== 0 && this.view.session.phase === "trading") return units > 0;
     const side = this.view.session.plan?.side ?? this.draft?.side ?? "long";
     return side !== "short";
   }
 
-  private holding(): number {
+  /** What a line could close: a sell closes a long, a buy closes a short. */
+  private holding(line?: Line): number {
     const units = this.view.session.live?.position_units ?? 0;
+    if (line?.kind === "sell") return Math.max(0, units);
+    if (line?.kind === "buy") return Math.max(0, -units);
     return Math.max(0, this.long() ? units : -units);
   }
 
-  private dragContext(origin: number) {
+  private dragContext(origin: number, line?: Line) {
     const live = this.view.session.live;
     let riskBase: number | null = null;
     if (live?.average_price != null && live.position_units !== 0) {
@@ -566,7 +579,7 @@ export class SessionScreen {
     return {
       space: this.space,
       current: this.cv.current() ?? origin,
-      holding: this.holding(),
+      holding: this.holding(line),
       long: this.long(),
       origin,
       riskBase,
@@ -687,6 +700,9 @@ export class SessionScreen {
       const lines = this.view.server.at_end ? [] : linesFromLive(live, this.space);
       const pos = this.positionLine();
       if (pos) lines.push(pos);
+      const quick = this.quickLines();
+      lines.push(...quick);
+      if (quick.length) this.quickTip();
       // A move sent while play goes on: keep the line where it was dropped until the server answers.
       const pend = this.pendingMove;
       this.cv.setLines(pend ? lines.map((l) => (l.id === pend.id ? { ...l, price: pend.price } : l)) : lines);
@@ -1261,19 +1277,19 @@ export class SessionScreen {
 
   private pendingMove: { id: string; price: number } | null = null;
 
-  private intent(body: Record<string, unknown>, restore?: () => void): void {
+  private intent(body: Record<string, unknown>, restore?: () => void, record?: { kind: ViewKind; label: string }): void {
     this.stopAuto();
-    this.send(body, restore);
+    this.send(body, restore, record);
   }
 
-  private send(body: Record<string, unknown>, restore?: () => void): void {
+  private send(body: Record<string, unknown>, restore?: () => void, record?: { kind: ViewKind; label: string }): void {
     void this.run(async () => {
       try {
         const seq = this.view.session.intents.length;
         const fills = this.view.session.live?.fills.length ?? 0;
         const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
         this.apply(view);
-        this.record(body.kind as ViewKind, this.intentLabel(body));
+        this.record(record?.kind ?? (body.kind as ViewKind), record?.label ?? this.intentLabel(body));
         const now = view.session.live?.fills ?? [];
         if (now.length > fills && !this.auto) this.offerUndo(seq, now.slice(fills));
       } catch (error) {
@@ -1436,6 +1452,71 @@ export class SessionScreen {
     });
   }
 
+  /** 빠른 주문선 (⚙ to turn off): 매수 just below the price, 매도 just above (OKX drag-to-trade). */
+  private quickLines(): Line[] {
+    const s = this.view.session;
+    if (!prefs().quick || s.phase !== "trading" || this.view.server.at_end || this.review) return [];
+    const cur = this.cv.current();
+    if (cur == null) return [];
+    const f = this.quickFraction();
+    const tick = this.space.tick(cur);
+    const base = { fraction: f, exit: false, removable: false, quick: true };
+    return [
+      { ...base, id: QUICK_BUY, kind: "buy", price: this.space.round(cur - tick) },
+      { ...base, id: QUICK_SELL, kind: "sell", price: this.space.round(cur + tick) },
+    ];
+  }
+
+  /** Once per device: say what the two new lines are (people who already saw the 첫 안내). */
+  private quickTip(): void {
+    try {
+      if (localStorage.getItem("trfj.quickTip") === "1" || !guideSeen()) return;
+      localStorage.setItem("trfj.quickTip", "1");
+    } catch {
+      return;
+    }
+    toastAction("새 기능 · 빨간 '빠른 매수'를 위로 끌어 현재가를 넘기면 바로 매수, 파란 '빠른 매도'를 아래로 끌어 넘기면 바로 매도 · 안 넘기면 지정가 · ⚙에서 끔", "알겠어요", () => undefined, 9000);
+  }
+
+  /** The 주문표 slider value (also what a long press on 매수/매도 picks). */
+  private quickFraction(): number {
+    return this.tk.fraction > 0 ? this.tk.fraction : prefs().size || 0.25;
+  }
+
+  private quickContext() {
+    const live = this.view.session.live;
+    const side = this.view.session.plan?.side;
+    return {
+      space: this.space,
+      current: this.cv.current() ?? 0,
+      held: live?.position_units ?? 0,
+      planSign: (side === "long" ? 1 : side === "short" ? -1 : 0) as 1 | -1 | 0,
+      fraction: this.quickFraction(),
+      firstBar: this.firstBar(),
+      bar: this.cv.lastBar(),
+    };
+  }
+
+  private quick(line: Line, raw: number) {
+    return quickDrop(line.kind === "buy" ? "buy" : "sell", raw, this.quickContext());
+  }
+
+  private dropQuick(line: Line, price: number): void {
+    const d = this.quick(line, price);
+    if (!d.body) {
+      toast(d.text, "info");
+      return;
+    }
+    const name = d.body.side === "buy" ? "매수" : "매도";
+    const label = d.now
+      ? `빠른 주문선 · 지금 ${name} ${pct(d.size)}`
+      : `빠른 주문선 · 지정가 ${name} ${pct(d.size)} · ${this.space.fmt(d.price)}`;
+    const record = { kind: (d.now ? d.body.side : "place_limit") as ViewKind, label };
+    // 끄는 동안 진행 계속: play goes on and the server decides at its own cursor
+    if (this.auto && prefs().dragPlay) this.send(d.body, undefined, record);
+    else this.intent(d.body, undefined, record);
+  }
+
   /** 포지션선: the average price, dragged up/down for TP/SL (OKX). */
   private positionLine(): Line | null {
     const live = this.view.session.live;
@@ -1448,21 +1529,40 @@ export class SessionScreen {
       fraction: Math.abs(held),
       exit: false,
       removable: false,
-      title: `포지션 ${held > 0 ? "롱" : "숏"} ${pct(Math.abs(held))} · 평가 ${signedR(live.unrealized_r ?? 0, 1)} · ↕ TP/SL`,
+      // narrow phones: a short chip, so it does not cover the 빠른 주문선 and 손절 chips near the price
+      title:
+        this.stageEl.clientWidth < 560
+          ? `${held > 0 ? "롱" : "숏"} ${pct(Math.abs(held))} · ${signedR(live.unrealized_r ?? 0, 1)} ↕`
+          : `포지션 ${held > 0 ? "롱" : "숏"} ${pct(Math.abs(held))} · 평가 ${signedR(live.unrealized_r ?? 0, 1)} · ↕ TP/SL`,
     };
   }
 
-  private describePos(raw: number, origin: number): { outcome: "move"; price: number; text: string } {
+  private describePos(raw: number, origin: number): DragText {
     const live = this.view.session.live;
     const price = this.space.round(raw);
     const held = live?.position_units ?? 0;
     const r = live?.r_unit;
     const gain = (held > 0 ? price > origin : price < origin);
+    const cur = this.cv.current() ?? origin;
+    // past the current price: a TP there is a sell (buy) now, an SL there is refused
+    const past = held > 0 ? price <= cur : price >= cur;
+    const name = held > 0 ? "매도" : "매수";
+    if (gain && past) {
+      const tp = live?.pending.find((o) => o.kind === "target");
+      const size = tp ? Math.min(Math.abs(tp.units), Math.abs(held)) : Math.abs(held);
+      const nowR = r ? ` · ${signedR(((this.space.real(cur) - this.space.real(origin)) * held) / r, 1)}` : "";
+      return { outcome: "fill", price, text: `놓으면 지금 ${name} ${this.space.fmt(cur)} · ${pct(size)} (현재가 ${held > 0 ? "아래" : "위"} 익절 = 바로 체결)${nowR}` };
+    }
+    // an SL must stay on the losing side of the current price (long: below it)
+    const badStop = held > 0 ? price >= cur : price <= cur;
+    if (!gain && badStop) {
+      return { outcome: "nohold", price, text: `손절은 현재가 ${held > 0 ? "아래" : "위"}에만 · 지금 ${name}하려면 빠른 ${name}선을 끄세요` };
+    }
     const rText = r ? ` · ${signedR(((this.space.real(price) - this.space.real(origin)) * held) / r, 1)}` : "";
     return {
       outcome: "move",
       price,
-      text: gain ? `놓으면 익절(TP) 지정가 ${held > 0 ? "매도" : "매수"} ${pct(Math.abs(held))} · ${this.space.fmt(price)}${rText}` : `놓으면 손절(SL) ${this.space.fmt(price)}${rText}`,
+      text: gain ? `놓으면 익절(TP) 지정가 ${name} ${pct(Math.abs(held))} · ${this.space.fmt(price)}${rText}` : `놓으면 손절(SL) ${this.space.fmt(price)}${rText}`,
     };
   }
 
@@ -1834,6 +1934,10 @@ export class SessionScreen {
     }
     if (line.plan && this.draft) {
       this.setDraft(moveDraft(this.draft, line.id, price));
+      return;
+    }
+    if (line.quick) {
+      this.dropQuick(line, price);
       return;
     }
     const restore = () => this.cv.restore(line.id, origin);
@@ -2376,6 +2480,7 @@ export class SessionScreen {
           toggle("끄는 동안 진행 계속", p.dragPlay, (v) => (savePrefs({ dragPlay: v }), this.refresh())),
           toggle("매매 완료 시 자동 끝내기", p.autoFinish, (v) => (savePrefs({ autoFinish: v }), this.refresh())),
           toggle("가상 계좌 환산 보기", p.acct, (v) => (savePrefs({ acct: v }), this.refresh())),
+          toggle("빠른 주문선 (현재가 아래 매수·위 매도)", p.quick, (v) => (savePrefs({ quick: v }), this.refresh())),
           h("button", { type: "button", class: "tog", onclick: () => showGuide() }, "사용 안내 다시 보기"),
           crypto || daily
             ? null

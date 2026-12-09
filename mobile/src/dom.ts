@@ -137,6 +137,7 @@ interface Prefs {
   mult: number; // ⏩ speed multiplier (1 = 보통)
   acct: boolean; // 가상 계좌 환산 (1R = 계좌의 1%) in the 주문표
   autoFinish: boolean; // trade done (entries ≥ 100%, back to flat) → score and reveal
+  quick: boolean; // 빠른 주문선: a buy line just below and a sell line just above the price
 }
 
 const PREFS_KEY = "trfj.prefs";
@@ -159,6 +160,7 @@ const DEFAULT_PREFS: Prefs = {
   mult: 1,
   autoFinish: true,
   acct: true,
+  quick: true,
 };
 
 const PHONE_IND = { ich: false, vp: false, lower: false };

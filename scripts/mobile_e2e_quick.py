@@ -1,0 +1,487 @@
+"""공부방 모바일 끝까지 시험: 빠른 주문선(끌어서 매수·매도) + 오늘 아침 판 동작 재현.
+
+새 판 → 계획 → 잠금 → (첫 봉 전 빠른 주문선) → 첫 봉 → 빠른 매수선 위로 끌어 바로 매수
+→ 봉 진행(빠른 주문선이 현재가를 따라옴) → 빠른 매도선 아래로 끌어 청산 → 현재가 안 넘긴 지정가
+→ 12/9 아침 판(91c14c3c…) 동작 재현(손절선 여러 번, 매도 지정가 여러 번, 포지션선 TP, 매도선 아래로 끌어 매도)
+→ 끝내기·채점.  기기 × 시장마다 한 판. 콘솔 오류·가로 넘침을 센다.
+
+실행 (저장소 맨 위에서):
+    uv run --with playwright python scripts/mobile_e2e_quick.py --serve --out /tmp/e2e
+    uv run --with playwright python scripts/mobile_e2e_quick.py --base http://127.0.0.1:18789 --token devtoken \
+        --devices fold-folded --markets kr
+
+--serve: 빈 임시 데이터 폴더로 백엔드를 띄웠다가 끝나면 끈다(봉 저장소는 설정값 그대로 읽기만).
+화면은 mobile/dist를 쓰므로 먼저 `cd mobile && bun run build`.
+Chromium: playwright 기본 또는 --exe 로 headless_shell 경로.
+끝나면 결과 JSON을 <out>/result.json 에 쓰고, 실패가 있으면 종료 코드 1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+
+from playwright.sync_api import Page, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# CSS 화면 크기 (안드로이드 Chrome / Safari 실측 근사)
+DEVICES: dict[str, dict[str, Any]] = {
+    # 갤럭시 Z 폴드 접힘(겉화면) · 펼침(안화면)
+    "fold-folded": {"viewport": {"width": 412, "height": 915}, "scale": 2.625, "mobile": True, "touch": True},
+    "fold-open": {"viewport": {"width": 884, "height": 1104}, "scale": 2.0, "mobile": True, "touch": True},
+    # 아이패드 프로 11 세로
+    "ipad-pro-11": {"viewport": {"width": 834, "height": 1194}, "scale": 2.0, "mobile": False, "touch": True},
+    # 맥북 마우스
+    "macbook": {"viewport": {"width": 1440, "height": 900}, "scale": 2.0, "mobile": False, "touch": False},
+}
+MARKETS = {"kr": "국장", "us": "미장", "crypto": "코인"}
+
+OVERFLOW_JS = """() => {
+  const W = document.documentElement.clientWidth;
+  const out = { scroll: document.documentElement.scrollWidth, width: W, bad: [] };
+  // things that must stay on screen: order chips, the drag bubble, sheet buttons, toast
+  for (const e of document.querySelectorAll('.handle:not([hidden]) .chip, .bubble:not([hidden]), .sheet-row button, #toast.show')) {
+    const r = e.getBoundingClientRect();
+    if (r.width > 0 && (r.right > W + 1 || r.left < -1)) out.bad.push(e.className + ' ' + Math.round(r.left) + '-' + Math.round(r.right));
+  }
+  return out;
+}"""
+
+
+class Finger:
+    """One finger (CDP touch events, like Android Chrome) or the mouse."""
+
+    def __init__(self, page: Page, touch: bool) -> None:
+        self.page = page
+        self.cdp = page.context.new_cdp_session(page) if touch else None
+
+    def _touch(self, kind: str, pts: list[tuple[float, float]]) -> None:
+        assert self.cdp is not None
+        self.cdp.send(
+            "Input.dispatchTouchEvent",
+            {"type": kind, "touchPoints": [{"x": x, "y": y, "id": 0} for x, y in pts]},
+        )
+
+    def down(self, p: tuple[float, float]) -> None:
+        if self.cdp:
+            self._touch("touchStart", [p])
+        else:
+            self.page.mouse.move(*p)
+            self.page.mouse.down()
+
+    def move(self, a: tuple[float, float], b: tuple[float, float], steps: int = 14) -> None:
+        for k in range(1, steps + 1):
+            t = k / steps
+            q = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            if self.cdp:
+                self._touch("touchMove", [q])
+            else:
+                self.page.mouse.move(*q)
+            time.sleep(0.016)
+
+    def cancel(self) -> None:
+        """Touch: the browser cancels the gesture (pointercancel). Mouse: let go where it started."""
+        if self.cdp:
+            self._touch("touchCancel", [])
+        else:
+            self.page.mouse.up()
+
+    def up(self) -> None:
+        if self.cdp:
+            self._touch("touchEnd", [])
+        else:
+            self.page.mouse.up()
+
+
+class Run:
+    def __init__(self, page: Page, finger: Finger, out: Path, tag: str, token: str, shots: bool) -> None:
+        self.page, self.f, self.out, self.tag, self.token, self.shots = page, finger, out, tag, token, shots
+        self.n = 0
+        self.checks: list[dict[str, Any]] = []
+        self.files: list[str] = []
+        self.overflow: list[Any] = []
+
+    # ── helpers ──
+    def check(self, name: str, ok: bool, detail: Any = None) -> None:
+        self.checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        print(f"  [{'ok' if ok else 'FAIL'}] {self.tag} {name}" + (f" · {detail}" if detail is not None and not ok else ""), flush=True)
+
+    def shot(self, name: str) -> None:
+        o = self.page.evaluate(OVERFLOW_JS)
+        if o["scroll"] > o["width"] + 1 or o["bad"]:
+            self.overflow.append({"at": name, **o})
+        if not self.shots:
+            return
+        self.n += 1
+        path = self.out / f"{self.tag}-{self.n:02d}-{name}.png"
+        self.page.screenshot(path=str(path))
+        self.files.append(str(path))
+
+    def session(self) -> dict[str, Any]:
+        return self.page.evaluate(
+            """async (t) => { const sid = (/[0-9a-f]{24}/.exec(location.hash) || [''])[0];
+              const x = await fetch('/api/practice/server/sessions/' + sid, {headers: {Authorization: 'Bearer ' + t}});
+              return (await x.json()).session }""",
+            self.token,
+        )
+
+    def box(self, sel: str) -> dict[str, float]:
+        loc = self.page.locator(sel).first
+        loc.wait_for(state="visible", timeout=5000)
+        b = loc.bounding_box()
+        assert b is not None, sel
+        return b
+
+    def grip(self, sel: str) -> tuple[float, float]:
+        """A point on the chip that is really on top (what a finger would press)."""
+        b = self.box(sel)
+        y = b["y"] + b["height"] / 2
+        x = self.page.locator(sel).first.evaluate(
+            """(chip) => { const r = chip.getBoundingClientRect(); const y = r.top + r.height / 2;
+              for (let x = r.left + 8; x < r.right - 8; x += 6) {
+                const hit = document.elementFromPoint(x, y);
+                if (hit && chip.contains(hit) && !hit.closest('.x')) return x;
+              }
+              return null; }"""
+        )
+        if x is None:
+            raise AssertionError(f"{sel}: chip is covered everywhere (a finger cannot reach it)")
+        return (x, y)
+
+    def current_y(self) -> float:
+        """The current price sits halfway between the two 빠른 주문선 (±30px)."""
+        return (self.grip(".handle.buy.quick .chip")[1] + self.grip(".handle.sell.quick .chip")[1]) / 2
+
+    def drag_to(self, sel: str, y: float, shot: str | None = None, release: bool = True) -> str | None:
+        a = self.grip(sel)
+        b = (a[0], y)
+        self.f.down(a)
+        self.f.move(a, b)
+        time.sleep(0.25)
+        bub = self.page.locator(".bubble")
+        text = bub.inner_text() if bub.count() and bub.is_visible() else None
+        if shot:
+            self.shot(shot)
+        if release:
+            self.f.up()
+            time.sleep(1.4)
+        return text
+
+    def peek(self, sel: str, dy: float) -> str | None:
+        """Move a line a little, read the bubble, put it back (no order)."""
+        a = self.grip(sel)
+        self.f.down(a)
+        self.f.move(a, (a[0], a[1] + dy), steps=6)
+        time.sleep(0.2)
+        bub = self.page.locator(".bubble")
+        text = bub.inner_text() if bub.count() and bub.is_visible() else None
+        self.f.move((a[0], a[1] + dy), a, steps=6)
+        time.sleep(0.1)
+        self.f.cancel()
+        time.sleep(0.6)
+        return text
+
+    def step(self, n: int = 1) -> None:
+        for _ in range(n):
+            self.page.locator(".sheet-row button.step1").click()
+            time.sleep(0.9)
+
+    def live(self) -> dict[str, Any]:
+        return self.session()["live"]
+
+
+def flow(r: Run, market: str) -> None:
+    page = r.page
+    page.get_by_role("button", name=MARKETS[market], exact=True).first.click()
+    page.get_by_role("button", name="단타", exact=True).first.click()
+    page.get_by_role("button", name="문제 받기", exact=True).first.click()
+    time.sleep(1)
+    if page.locator(".modal-back:not(.guide)").count():
+        page.get_by_role("button", name="그냥 새 판").click()
+    page.wait_for_selector(".chart canvas", timeout=60_000)
+    time.sleep(1.2)
+    if page.locator(".guide .modal").count():
+        page.get_by_role("button", name="건너뛰기").click()
+    r.shot("plan")
+    # ── 계획: 큰 흐름·오늘 고르고 잠금 (가격은 미리 채워짐)
+    secs = page.locator(".field .seg")
+    secs.nth(0).get_by_role("button").nth(0).click()
+    time.sleep(0.4)
+    secs.nth(1).get_by_role("button").nth(0).click()
+    time.sleep(1.0)
+    r.check("계획 단계에는 빠른 주문선 없음", page.locator(".handle.quick").count() == 0)
+    page.locator(".sheet-row button", has_text="매매 시작").click()
+    page.wait_for_selector(".sheet-row button.step1", timeout=30_000)
+    time.sleep(1.0)
+    # ── 첫 봉 전: 선은 보이고, 넘겨 놓아도 지정가(첫 봉 시가에 체결)라고 말한다
+    r.check("잠근 뒤 빠른 주문선 2개", page.locator(".handle.quick").count() == 2)
+    pre = r.peek(".handle.buy.quick .chip", -60)
+    r.check("첫 봉 전 말풍선 = 지정가·첫 봉 시가", pre is not None and "첫 봉 시가" in pre, pre)
+    r.shot("locked-before-first-bar")
+    r.step(1)
+    live = r.live()
+    start_fills, start_held = len(live["fills"]), live["position_units"]
+    r.shot("first-bar")
+    chips = page.locator(".handle.quick .chip").all_inner_texts()
+    r.check("빠른 주문선 이름", any("빠른 매수" in c for c in chips) and any("빠른 매도" in c for c in chips), chips)
+
+    # ── 1) 빠른 매수선을 위로 끌어 현재가를 넘김 → 바로 매수
+    cy = r.current_y()
+    bub = r.drag_to(".handle.buy.quick .chip", cy - 28, shot="buy-drag-up")
+    r.check("매수 끌기 말풍선 '놓으면 지금 매수'", bub is not None and "놓으면 지금 매수" in bub, bub)
+    s = r.session()
+    live = s["live"]
+    new = live["fills"][start_fills:]
+    r.check(
+        "위로 끌기 → 바로 매수 체결",
+        len(new) == 1 and new[0]["units"] > 0 and new[0]["source"] == "manual" and live["position_units"] > start_held,
+        {"fills": new, "held": live["position_units"]},
+    )
+    r.check("되돌리기 토스트", page.locator("#toast.show").count() == 1 and "되돌리기" in (page.locator("#toast").text_content() or ""))
+    r.shot("bought")
+
+    # ── 2) 봉 진행: 빠른 주문선이 현재가를 따라온다 (매수선은 아래, 매도선은 위)
+    r.step(3)
+    below = r.peek(".handle.buy.quick .chip", 6)
+    above = r.peek(".handle.sell.quick .chip", -6)
+    r.check("봉 진행 뒤 빠른 매수선은 현재가 아래", below is not None and "아래" in below, below)
+    flat = r.live()["position_units"] == 0  # the stop or a target may have closed it meanwhile
+    r.check(
+        "봉 진행 뒤 빠른 매도선은 현재가 위 (보유 없으면 '체결되지 않습니다')",
+        above is not None and ("위" in above if not flat else "보유가 없어" in above),
+        above,
+    )
+    r.shot("after-steps")
+
+    # ── 3) 빠른 매도선을 아래로 끌어 현재가를 넘김 → 보유 청산(슬라이더 비중만큼)
+    if r.live()["position_units"] <= 0:
+        r.drag_to(".handle.buy.quick .chip", r.current_y() - 28)
+    live = r.live()
+    held0, n0 = live["position_units"], len(live["fills"])
+    cy = r.current_y()
+    bub = r.drag_to(".handle.sell.quick .chip", cy + 28, shot="sell-drag-down")
+    r.check("매도 끌기 말풍선 '놓으면 지금 매도 … (청산)'", bub is not None and "놓으면 지금 매도" in bub and "청산" in bub, bub)
+    live = r.live()
+    new = live["fills"][n0:]
+    r.check(
+        "아래로 끌기 → 바로 매도(청산)",
+        len(new) == 1 and new[0]["units"] < 0 and live["position_units"] < held0 and live["position_units"] >= 0,
+        {"fills": new, "held": [held0, live["position_units"]]},
+    )
+    r.shot("sold")
+
+    # ── 4) 현재가를 안 넘기고 놓음 → 그 가격 지정가로 남음
+    live = r.live()
+    n0, pend0 = len(live["fills"]), {o["order_id"] for o in live["pending"]}
+    cy = r.current_y()
+    bub = r.drag_to(".handle.buy.quick .chip", cy + 90, shot="limit-drag")
+    r.check("지정가 말풍선", bub is not None and "지정가 매수" in bub, bub)
+    live = r.live()
+    added = [o for o in live["pending"] if o["order_id"] not in pend0]
+    r.check(
+        "현재가 안 넘김 → 지정가로 남음",
+        len(live["fills"]) == n0 and len(added) == 1 and added[0]["units"] > 0 and added[0]["price"] < live["last_close"],
+        {"added": added, "close": live["last_close"]},
+    )
+    r.check("지정가 선 생김", page.locator(".handle.buy:not(.quick) .chip", has_text="지정가").count() >= 1)
+    r.shot("limit-resting")
+    mine = page.locator(".handle.buy:not(.quick) .chip", has_text="지정가")
+    if mine.count():
+        mine.first.locator(".x").click()
+        time.sleep(1.2)
+
+    # ── 5) 12/9 아침 판 재현: 롱 보유 → 손절선 여러 번 → 위에 매도 지정가 → 여러 번 옮김 → 포지션선 TP → 아래로 끌어 매도
+    if r.live()["position_units"] <= 0:
+        r.drag_to(".handle.buy.quick .chip", r.current_y() - 28)
+    live = r.live()
+    r.check("재현: 롱 보유", live["position_units"] > 0, live["position_units"])
+    cur = live["last_close"]
+    stops = []
+    for dy in (60, -30, 90, -600):  # 넓힘·좁힘·넓힘·현재가 너머까지(막혀야 함) — 호가 단위가 커도 값이 바뀌게 크게
+        sb = r.grip(".handle.stop .chip")
+        r.drag_to(".handle.stop .chip", sb[1] + dy)
+        stops.append(r.live()["stop"])
+    live = r.live()
+    r.check("재현: 손절 4번 옮김(현재가 너머로 못 감)", len(set(stops)) >= 3 and live["stop"] < live["last_close"] and live["position_units"] > 0, {"stops": stops, "close": live["last_close"]})
+    r.shot("replay-stops")
+    pend0 = {o["order_id"] for o in live["pending"]}
+    cy = r.current_y()
+    bub = r.drag_to(".handle.sell.quick .chip", cy - 110)
+    live = r.live()
+    added = [o for o in live["pending"] if o["order_id"] not in pend0]
+    r.check("재현: 위에 매도 지정가(청산) 걸기", len(added) == 1 and added[0]["units"] < 0 and added[0]["kind"] == "target", {"added": added, "bubble": bub})
+    exit_sel = ".handle.sell:not(.quick) .chip:has-text('청산')"
+    seen = []
+    for dy in (-60, -20, 50, 20):  # 아침 판처럼 위에서 여러 번 옮김 (현재가는 안 넘김)
+        y = r.grip(exit_sel)[1] + dy
+        y = min(y, r.current_y() - 20)
+        r.drag_to(exit_sel, y)
+        lim = [o for o in r.live()["pending"] if o["order_id"] == added[0]["order_id"]] if added else []
+        seen.append(lim[0]["price"] if lim else None)
+    live = r.live()
+    r.check("재현: 매도 지정가 여러 번 옮김(체결 없음)", None not in seen and len(set(seen)) >= 3 and all(p > live["last_close"] for p in seen), {"prices": seen, "close": live["last_close"]})
+    r.shot("replay-sell-limit")
+    # 포지션선을 이익 쪽으로 끌면 TP(첫 목표를 옮김). 현재가 아래 익절이면 '바로 체결'이라고 말해야 한다
+    if page.locator(".handle.pos .chip").count():
+        live = r.live()
+        pb = r.grip(".handle.pos .chip")
+        cy = r.current_y()
+        # a tap on the position line (no movement) must do nothing
+        n0, i0 = len(live["fills"]), len(r.session()["intents"])
+        r.f.down(pb)
+        r.f.move(pb, (pb[0] + 2, pb[1] + 2), steps=2)
+        r.f.up()
+        time.sleep(1.0)
+        s = r.session()
+        r.check("포지션선 탭(안 움직임) = 아무 일 없음", len(s["intents"]) == i0 and len(s["live"]["fills"]) == n0, s["intents"][i0:])
+        n0 = len(live["fills"])
+        bub = r.drag_to(".handle.pos .chip", min(cy, pb[1]) - 70)
+        live = r.live()
+        tps = [o for o in live["pending"] if o["kind"] == "target"]
+        r.check(
+            "재현: 포지션선 현재가 위로 = 익절(TP) 지정가(체결 없음)",
+            bub is not None and "익절(TP) 지정가" in bub and len(live["fills"]) == n0 and any(o["price"] > live["last_close"] for o in tps),
+            {"bubble": bub, "targets": tps},
+        )
+    # 매도 지정가를 아래로 끌어 현재가를 넘김 → 바로 매도 (아침에 사용자가 하려던 것)
+    live = r.live()
+    held0, n0 = live["position_units"], len(live["fills"])
+    if page.locator(exit_sel).count():
+        cy = r.current_y()
+        bub = r.drag_to(exit_sel, cy + 30, shot="replay-sell-limit-down")
+        live = r.live()
+        new = live["fills"][n0:]
+        r.check("재현: 매도 지정가 아래로 끌기 → 바로 매도", len(new) == 1 and new[0]["units"] < 0 and live["position_units"] < held0, {"bubble": bub, "fills": new})
+    else:
+        # 포지션선 TP가 그 지정가를 옮겨 갔으면 빠른 매도선으로 판다
+        cy = r.current_y()
+        r.drag_to(".handle.sell.quick .chip", cy + 28)
+        live = r.live()
+        r.check("재현: 빠른 매도선으로 매도", len(live["fills"]) == n0 + 1 and live["position_units"] < held0)
+    r.shot("replay-done")
+
+    # ── 6) 끝내기·채점
+    r.step(2)
+    if page.locator(".grab").is_visible():
+        page.locator(".grab").click()
+        time.sleep(0.4)
+    page.once("dialog", lambda d: d.accept())
+    page.get_by_role("button", name="판 끝내기 · 채점").click()
+    page.wait_for_selector("text=계획대로", timeout=60_000)
+    time.sleep(1.0)
+    s = r.session()
+    r.check("끝내기 → 채점", s["phase"] == "finished" and s.get("score") is not None)
+    r.check("끝난 판에는 빠른 주문선 없음", page.locator(".handle.quick").count() == 0)
+    r.shot("score")
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base")
+    ap.add_argument("--token", default="devtoken")
+    ap.add_argument("--serve", action="store_true")
+    ap.add_argument("--out", default=str(Path(tempfile.gettempdir()) / "mobile-e2e-quick"))
+    ap.add_argument("--devices", default=",".join(DEVICES))
+    ap.add_argument("--markets", default=",".join(MARKETS))
+    ap.add_argument("--exe", default=None, help="Chromium executable (default: playwright's)")
+    ap.add_argument("--shots", default="fold-folded", help="devices to screenshot every step ('all')")
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    server = None
+    base = args.base
+    if args.serve:
+        data = Path(tempfile.mkdtemp(prefix="e2e-data-"))
+        port = free_port()
+        env = os.environ | {
+            "TRFJ_DATA_DIR": str(data),
+            "TRFJ_STORAGE_DIR": str(data / "storage"),
+            "TRFJ_SCREENSHOT_DIR": str(data / "storage" / "screenshots"),
+            "TRFJ_SHARED_API_TOKEN": args.token,
+        }
+        uvicorn = ROOT / ".venv" / "bin" / "uvicorn"
+        server = subprocess.Popen(
+            [str(uvicorn), "fractal_journal.main:app", "--host", "127.0.0.1", "--port", str(port)],
+            cwd=ROOT, env=env, stdout=open(out / "server.log", "w"), stderr=subprocess.STDOUT,
+        )
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(60):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                break
+            except OSError:
+                time.sleep(0.5)
+    assert base, "--base or --serve"
+    results: list[dict[str, Any]] = []
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=args.exe) if args.exe else p.chromium.launch()
+            for dev in args.devices.split(","):
+                spec = DEVICES[dev]
+                for market in args.markets.split(","):
+                    tag = f"{dev}-{market}"
+                    print(f"== {tag}", flush=True)
+                    ctx = browser.new_context(
+                        viewport=spec["viewport"], device_scale_factor=spec["scale"], is_mobile=spec["mobile"],
+                        has_touch=spec["touch"], color_scheme="dark", locale="ko-KR",
+                    )
+                    page = ctx.new_page()
+                    errors: list[str] = []
+                    page.on("console", lambda m, e=errors: m.type == "error" and e.append(m.text))
+                    page.on("pageerror", lambda x, e=errors: e.append(str(x)))
+                    page.goto(f"{base}/m/#token={args.token}")
+                    page.wait_for_selector("text=새 판")
+                    # 첫 안내는 본 것으로, 자동 끝내기는 꺼서 끝내기 버튼까지 간다
+                    page.evaluate("localStorage.setItem('trfj.guide1', '1'); localStorage.setItem('trfj.prefs', JSON.stringify({autoFinish: false, speed: 'normal'}))")
+                    page.reload()
+                    page.wait_for_selector("text=새 판")
+                    r = Run(page, Finger(page, spec["touch"]), out, tag, args.token, args.shots == "all" or dev in args.shots.split(","))
+                    crashed = None
+                    try:
+                        flow(r, market)
+                    except Exception as exc:  # noqa: BLE001
+                        crashed = "".join(traceback.format_exception_only(exc)).strip()
+                        traceback.print_exc()
+                        try:
+                            path = out / f"{tag}-crash.png"
+                            page.screenshot(path=str(path))
+                            r.files.append(str(path))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    failed = [c for c in r.checks if not c["ok"]]
+                    results.append({
+                        "tag": tag, "ok": not failed and not crashed and not errors and not r.overflow,
+                        "checks": r.checks, "crash": crashed, "console_errors": errors,
+                        "overflow": r.overflow, "screens": r.files,
+                    })
+                    print(f"-- {tag}: {len(r.checks) - len(failed)}/{len(r.checks)} ok, console {len(errors)}, overflow {len(r.overflow)}{', CRASH ' + crashed if crashed else ''}", flush=True)
+                    ctx.close()
+            browser.close()
+    finally:
+        if server:
+            server.terminate()
+            server.wait(timeout=10)
+    (out / "result.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), "utf-8")
+    bad = [x["tag"] for x in results if not x["ok"]]
+    print("RESULT", "all ok" if not bad else f"failed: {bad}", f"({len(results)} runs) → {out / 'result.json'}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

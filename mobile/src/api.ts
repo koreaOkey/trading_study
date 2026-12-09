@@ -26,7 +26,9 @@ export function takeTokenFromHash(): void {
   const match = /(?:^|[#&])token=([^&]+)/.exec(location.hash);
   if (!match?.[1]) return;
   setToken(decodeURIComponent(match[1]));
-  history.replaceState(null, "", location.pathname + location.search);
+  // keep the rest (#token=…&s/<id> opens that session)
+  const rest = location.hash.slice(1).split("&").filter((p) => p && !p.startsWith("token=")).join("&");
+  history.replaceState(null, "", location.pathname + location.search + (rest ? `#${rest}` : ""));
 }
 
 function detailCode(detail: unknown): string {

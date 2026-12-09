@@ -53,7 +53,14 @@ interface DragState {
   last: DragText | null;
   x: number; // last finger position (client), to re-describe as new bars arrive
   y: number;
+  sx: number; // where the finger went down
+  sy: number;
+  moved: boolean; // went past TAP_SLOP once: a real drag
 }
+
+/** A line press that never moves this far is a tap, not a drop (a jittery tap on the
+ * position line must not turn into a TP at the rounded average). */
+const TAP_SLOP = 6;
 
 interface Handle {
   line: Line;
@@ -67,6 +74,8 @@ export const css = (name: string): string =>
 
 const LONG_PRESS_MS = 480;
 const CHIP_HEIGHT = 30;
+/** 빠른 주문선: this many px below (buy) / above (sell) the current price. */
+const QUICK_GAP = 30;
 const LONG_PRESS_SLOP = 10;
 const DOUBLE_TAP_MS = 320;
 const DEFAULT_SPACING = 6;
@@ -97,6 +106,8 @@ export class ChartView {
   private locked = false;
   /** Order lines snap to a drawing level near the finger (display price). */
   snap: ((y: number) => number | null) | null = null;
+  /** A 빠른 주문선 price from the raw spot: on the tick, at least one tick past the current price. */
+  quickPrice: (buy: boolean, raw: number, current: number) => number = (_buy, raw) => raw;
   private readonly grips: HTMLElement[] = [];
   private gripDrag: { index: number; pointer: number; y: number; heights: number[] } | null = null;
   /** 값 줄 (top-left): indicator values at a chart time; price text. */
@@ -336,9 +347,10 @@ export class ChartView {
     for (const line of lines) {
       const handle = this.handles.get(line.id);
       if (this.drag?.handle === handle && handle) continue;
-      if (handle && handle.line.kind === line.kind && handle.line.removable === line.removable) {
-        handle.line = line;
-        handle.pl.applyOptions({ price: line.price });
+      if (handle && handle.line.kind === line.kind && handle.line.removable === line.removable && !!handle.line.quick === !!line.quick) {
+        // a 빠른 주문선 keeps the price the frame loop gave it (it follows the current price)
+        handle.line = line.quick ? { ...line, price: handle.line.price } : line;
+        if (!line.quick) handle.pl.applyOptions({ price: line.price });
       } else {
         if (handle) this.removeHandle(line.id);
         this.addHandle(line);
@@ -362,17 +374,22 @@ export class ChartView {
       price: line.price,
       color: this.color(line),
       lineWidth: 1,
-      lineStyle: line.kind === "pos" ? LineStyle.Solid : line.trigger ? LineStyle.SparseDotted : LineStyle.Dashed,
-      axisLabelVisible: true,
+      lineStyle: line.kind === "pos" ? LineStyle.Solid : line.quick ? LineStyle.Dotted : line.trigger ? LineStyle.SparseDotted : LineStyle.Dashed,
+      // a 빠른 주문선 has no price of its own until dropped (the axis label would read like an order)
+      axisLabelVisible: !line.quick,
       title: "",
     });
     const el = document.createElement("div");
-    el.className = `handle ${line.kind}${line.plan ? " plan" : ""}${line.trigger ? " trig" : ""}`;
+    el.className = `handle ${line.kind}${line.plan ? " plan" : ""}${line.trigger ? " trig" : ""}${line.quick ? " quick" : ""}`;
+    // for tests and emulators: which line this is (data-price/data-y are kept fresh by the frame loop)
+    el.dataset.line = line.id;
+    el.dataset.kind = line.kind;
+    if (line.quick) el.dataset.quick = line.kind;
     const chip = document.createElement("span");
     chip.className = "chip";
     const grip = document.createElement("i");
     grip.setAttribute("aria-hidden", "true");
-    grip.textContent = "⇅";
+    grip.textContent = line.quick ? (line.kind === "buy" ? "⇡" : "⇣") : "⇅";
     const text = document.createElement("span");
     text.className = "t";
     chip.append(grip, text);
@@ -412,7 +429,7 @@ export class ChartView {
     e.stopPropagation();
     this.pressEnd();
     this.hooks.onDragStart();
-    this.drag = { handle, origin: handle.line.price, pointer: e.pointerId, last: null, x: e.clientX, y: e.clientY };
+    this.drag = { handle, origin: handle.line.price, pointer: e.pointerId, last: null, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false };
     try {
       handle.el.setPointerCapture(e.pointerId);
     } catch {
@@ -441,6 +458,7 @@ export class ChartView {
   private dragAt(drag: DragState, clientX: number, clientY: number): void {
     drag.x = clientX;
     drag.y = clientY;
+    if (Math.hypot(clientX - drag.sx, clientY - drag.sy) > TAP_SLOP) drag.moved = true;
     const rect = this.box.getBoundingClientRect();
     const y = clientY - rect.top;
     const raw = this.snap?.(y) ?? this.candles.coordinateToPrice(y);
@@ -466,7 +484,7 @@ export class ChartView {
     this.bubble.hidden = true;
     this.chart.applyOptions({ handleScroll: SCROLL, handleScale: SCALE });
     const last = drag.last;
-    if (cancelled || !last || last.outcome === "nohold" || last.price === drag.origin) {
+    if (cancelled || !last || !drag.moved || last.outcome === "nohold" || last.price === drag.origin) {
       drag.handle.line = { ...drag.handle.line, price: drag.origin };
       drag.handle.pl.applyOptions({ price: drag.origin });
       this.relabel();
@@ -809,6 +827,24 @@ export class ChartView {
     this.chart.panes().forEach((p, i) => p.setStretchFactor(Math.max(1, heights[i] ?? 1)));
   }
 
+  /** 빠른 주문선 ride QUICK_GAP px below (buy) / above (sell) the current price, unless held. */
+  private placeQuick(): void {
+    const cur = this.current();
+    const y0 = cur == null ? null : this.candles.priceToCoordinate(cur);
+    for (const handle of this.handles.values()) {
+      if (!handle.line.quick || this.drag?.handle === handle) continue;
+      if (y0 == null || cur == null) continue;
+      const y = y0 + (handle.line.kind === "buy" ? QUICK_GAP : -QUICK_GAP);
+      const raw = this.candles.coordinateToPrice(y);
+      if (raw == null) continue;
+      const price = this.quickPrice(handle.line.kind === "buy", raw, cur);
+      if (price !== handle.line.price) {
+        handle.line = { ...handle.line, price };
+        handle.pl.applyOptions({ price });
+      }
+    }
+  }
+
   private frame(): void {
     let axis = 56;
     let timeAxis = 28;
@@ -826,6 +862,11 @@ export class ChartView {
       this.plus.style.right = `${Math.max(0, axis - 26)}px`;
     }
     const paneHeight = this.chart.panes()[0]?.getHeight() ?? this.box.clientHeight - timeAxis;
+    this.placeQuick();
+    const cur = this.current();
+    const curY = cur == null ? null : this.candles.priceToCoordinate(cur);
+    this.layer.dataset.current = cur == null ? "" : String(cur);
+    this.layer.dataset.currentY = curY == null ? "" : String(Math.round(curY));
     // Chips closer than one chip height are staggered sideways (small phones).
     const placed: { y: number; right: number; width: number }[] = [];
     const shown = [...this.handles.values()]
@@ -837,6 +878,16 @@ export class ChartView {
         continue;
       }
       handle.el.hidden = false;
+      const ys = String(Math.round(y));
+      if (handle.el.dataset.y !== ys) handle.el.dataset.y = ys;
+      const ps = String(handle.line.price);
+      if (handle.el.dataset.price !== ps) handle.el.dataset.price = ps;
+      if (handle.line.quick) {
+        // chip on the left edge: never in the way of the order chips by the price axis
+        handle.el.style.top = `${y}px`;
+        handle.el.style.right = `${axis}px`;
+        continue;
+      }
       const width = (handle.el.firstElementChild as HTMLElement | null)?.offsetWidth ?? 120;
       let right = axis;
       for (const other of placed) {
@@ -844,6 +895,8 @@ export class ChartView {
           right = other.right + other.width + 6;
         }
       }
+      // never pushed off the left edge (small phones): overlap instead
+      right = Math.min(right, Math.max(axis, this.box.clientWidth - width - 8));
       placed.push({ y, right, width: width + 6 });
       handle.el.style.top = `${y}px`;
       handle.el.style.right = `${right}px`;

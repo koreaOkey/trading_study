@@ -17,6 +17,7 @@ export interface Line {
   trigger?: boolean; // 조건부: buy fills when the price rises to it (sell: falls)
   title?: string; // 포지션선 text (평가 R)
   n?: number; // plan line number (진입 1, 목표 2)
+  quick?: boolean; // 빠른 주문선: rides just below (buy) / above (sell) the current price
 }
 
 export function pct(fraction: number): string {
@@ -31,6 +32,7 @@ export function lineLabel(line: Line, space: PriceSpace, holding: number): strin
     const role = line.exit ? "목표" : "진입";
     return `계획 ${role} ${line.n ?? 1} · ${pct(line.fraction)} · ${price}`;
   }
+  if (line.quick) return `빠른 ${line.kind === "buy" ? "매수" : "매도"} ${pct(line.fraction)}`;
   if (line.kind === "pos") return line.title ?? `포지션 · ${price}`;
   if (line.kind === "stop") return `손절(SL) · ${price}`;
   // OKX: "지정가 · 매수 · 50% · 304,500 ×"
@@ -173,4 +175,69 @@ export function describeDrag(
     };
   }
   return { outcome, price, text: `지정가 ${name} ${where}` };
+}
+
+export const QUICK_BUY = "QB";
+export const QUICK_SELL = "QS";
+const MAX_HOLD = 2; // 최대 보유 200% (engine MAX_POSITION_UNITS)
+
+export interface QuickContext {
+  space: PriceSpace;
+  current: number; // display
+  held: number; // signed position units (+ long)
+  planSign: 1 | -1 | 0; // long / short / watch
+  fraction: number; // 주문표 slider value (of the plan size)
+  firstBar: boolean; // a bar was revealed since the lock (market fills allowed)
+  bar?: { high: number; low: number } | null;
+}
+
+export interface QuickDrop extends DragText {
+  /** What to send: place_limit (the server turns one through the price into a buy/sell now). */
+  body: { kind: "place_limit"; side: "buy" | "sell"; fraction: number; price: number } | null;
+  now: boolean; // fills at once (지금 봉 종가)
+  size: number; // what actually fills / rests, of the plan size
+}
+
+/**
+ * 빠른 주문선 dropped at `raw` (display). OKX-style: drag the buy line up through
+ * the price = buy now; leave it below = a limit there. The sell line the other way.
+ * Sizes follow the engine: the same direction adds up to 200%, the other way only
+ * closes what is held (a market sell while flat opens a short, as the 주문표 does;
+ * an opposite limit while flat would never fill, so it is refused).
+ */
+export function quickDrop(side: "buy" | "sell", raw: number, ctx: QuickContext): QuickDrop {
+  const { space, current, held } = ctx;
+  const price = space.round(raw);
+  const buy = side === "buy";
+  const name = buy ? "매수" : "매도";
+  const f = Math.round(Math.max(0, ctx.fraction) * 1000) / 1000;
+  const send = { kind: "place_limit" as const, side, fraction: f, price: space.real(price) };
+  const no = (text: string): QuickDrop => ({ outcome: "nohold", price, text, body: null, now: false, size: 0 });
+  if (f <= 0) return no("비중이 0%입니다 · 주문표 슬라이더에서 고르세요");
+  const crossing = buy ? price >= current : price <= current;
+  const now = crossing && ctx.firstBar;
+  const sign = buy ? 1 : -1;
+  // limits: the direction of the position (or of the plan when flat) adds, the other way exits
+  const base = held !== 0 ? Math.sign(held) : ctx.planSign;
+  const closing = now ? held !== 0 && Math.sign(held) !== sign : base !== 0 && base !== sign;
+  if (closing && held === 0) {
+    const plan = ctx.planSign > 0 ? "롱" : "숏";
+    const fix = buy ? "지금 사려면 현재가 위로" : "지금 팔려면(숏) 현재가 아래로";
+    return no(`${plan} 계획 · 보유가 없어 이 ${name} 지정가는 체결되지 않습니다 · ${fix}`);
+  }
+  const room = closing ? Math.abs(held) : MAX_HOLD - (Math.sign(held) === sign ? Math.abs(held) : 0);
+  const size = Math.min(f, room);
+  if (size <= 1e-9) return no(`최대 보유 200%라 더 ${name}할 수 없습니다`);
+  const tag = closing ? " (청산)" : held === 0 && ctx.planSign !== 0 && ctx.planSign !== sign ? " (계획 반대 진입)" : "";
+  if (now) {
+    return { outcome: "fill", price, text: `놓으면 지금 ${name} ${space.fmt(current)} · ${pct(size)}${tag}`, body: send, now: true, size };
+  }
+  const where = `${space.fmt(price)} · ${space.distance(price, current)}`;
+  if (!ctx.firstBar) {
+    return { outcome: "move", price, text: `놓으면 지정가 ${name} ${pct(size)} ${where}${tag} · 첫 봉 시가가 넘으면 시가에 체결`, body: send, now: false, size };
+  }
+  const bar = ctx.bar;
+  const inBar = bar != null && (buy ? price >= bar.low : price <= bar.high);
+  const wait = inBar ? ` · 끝난 봉 안이라 다음 봉이 닿으면 체결, 지금 ${buy ? "사려면 현재가 위로" : "팔려면 현재가 아래로"}` : "";
+  return { outcome: "move", price, text: `놓으면 지정가 ${name} ${pct(size)} ${where}${tag}${wait}`, body: send, now: false, size };
 }

@@ -206,6 +206,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .handle.sell .chip { background: var(--down); }
 .handle.stop .chip { background: var(--warn); }
 .handle.plan .chip { opacity: .92; }
+.handle.on { z-index: 6; }
 .handle.on .chip { outline: 2px solid var(--accent); outline-offset: 2px; }
 .handle .x { border: 0; background: rgba(255, 255, 255, .25); color: #fff; border-radius: 4px; width: 28px; height: 24px; font-size: 15px; line-height: 1; cursor: pointer; padding: 0; }
 .bubble { position: absolute; z-index: 4; pointer-events: none; background: var(--ink); color: var(--screen); font-size: 12.5px; padding: 6px 10px; border-radius: 8px; white-space: nowrap; }
@@ -394,6 +395,14 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .handle.buy.trig .chip, .handle.sell.trig .chip { background: transparent; border: 1.5px dashed currentColor; }
 .handle.buy.trig .chip { color: var(--up); text-shadow: 0 0 3px var(--screen); }
 .handle.sell.trig .chip { color: var(--down); text-shadow: 0 0 3px var(--screen); }
+/* 빠른 주문선: chip on the left edge, outlined + tinted, so it reads apart from resting orders (solid chips), 조건부 (dashed), 손절 (yellow) and the position line (ink) */
+.handle.quick { justify-content: flex-start; pointer-events: none; z-index: 3; }
+.handle.quick .chip { pointer-events: auto; margin: 0 0 0 6px; padding: 4px 10px 4px 8px; font-weight: 600; border: 1.5px solid currentColor; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
+.handle.buy.quick .chip { color: var(--up); background: color-mix(in srgb, var(--up) 16%, var(--screen)); }
+.handle.sell.quick .chip { color: var(--down); background: color-mix(in srgb, var(--down) 16%, var(--screen)); }
+.handle.quick .chip i { font-style: normal; font-size: 14px; }
+.handle.quick.on .chip { background: currentColor; }
+.handle.quick.on .chip .t, .handle.quick.on .chip i { color: #fff; }
 
 /* §10 ③ */
 .progress { position: absolute; z-index: 6; top: 0; left: 0; right: 0; height: 4px; background: color-mix(in srgb, var(--line) 70%, transparent); pointer-events: none; }

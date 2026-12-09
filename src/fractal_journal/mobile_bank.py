@@ -46,6 +46,9 @@ from fractal_journal.theme_leaders import (
     leaders_on,
 )
 
+# minutes of the session before D0 needed for a scalp problem (empty chart otherwise)
+MIN_PREV_MINUTES = 30
+
 CRYPTO_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 CRYPTO_NAMES = {"BTCUSDT": "비트코인", "ETHUSDT": "이더리움", "SOLUSDT": "솔라나"}
 CRYPTO_MIN_RANGE_ATR = 2.0
@@ -405,6 +408,17 @@ class MobileBank:
             return None
         history = self.daily_before(pick)
         if len(history) < 22 or history[-1].day != pick.day:  # noqa: PLR2004
+            return None
+        # The chart at the open shows the minutes before D0: a cache that starts on
+        # D0 (e.g. toss 034020 from 2022-08-12 17:41) would open an empty chart.
+        prev = window(pick.market, history[-2].day)
+        before = self.minutes.read(
+            pick.market,
+            pick.code,
+            int(prev.open_utc.timestamp()),
+            int(prev.close_utc.timestamp()) + 60,
+        )
+        if len(before) < MIN_PREV_MINUTES:
             return None
         atr = atr_before(history, len(history) - 1)
         if atr is None:
