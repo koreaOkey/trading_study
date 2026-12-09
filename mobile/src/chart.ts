@@ -60,6 +60,7 @@ interface DragState {
   offset: number; // line y − finger y at the press: the line moves with the finger, no jump
   chipDy: number; // line y − chip y at the press: a chip set off its line stays under the finger
   chipRight: string;
+  originSnap: number | null; // the origin as the drag would round it (a press, before any move)
 }
 
 /** A line press that never moves this far is a tap, not a drop (a jittery tap on the
@@ -448,6 +449,7 @@ export class ChartView {
       offset: lineY == null ? 0 : lineY - (e.clientY - top),
       chipDy: lineY == null ? 0 : lineY - (Number.parseFloat(handle.el.style.top) || lineY),
       chipRight: handle.el.style.right,
+      originSnap: null,
     };
     // Capture on the chip (the strip .handle is pointer-events none: WebKit then sends
     // pointerup to whatever is under the finger), and hear the end on window anyway, so a
@@ -488,7 +490,9 @@ export class ChartView {
   private dragAt(drag: DragState, clientX: number, clientY: number): void {
     drag.x = clientX;
     drag.y = clientY;
-    if (Math.hypot(clientX - drag.sx, clientY - drag.sy) > drag.slop) drag.moved = true;
+    // Only up/down counts: a price line has no sideways meaning, and a sideways swipe
+    // (moving the chart) once took the position line to a rounded price and closed it (mini 12/9 B).
+    if (Math.abs(clientY - drag.sy) > drag.slop) drag.moved = true;
     const rect = this.box.getBoundingClientRect();
     const finger = clientY - rect.top;
     const y = finger + drag.offset;
@@ -497,6 +501,7 @@ export class ChartView {
     if (raw == null) return;
     const text = this.hooks.describe(drag.handle.line, raw, drag.origin);
     drag.last = text;
+    if (!drag.moved) drag.originSnap = text.price;
     drag.handle.line = { ...drag.handle.line, price: text.price };
     drag.handle.pl.applyOptions({ price: text.price });
     drag.handle.text.textContent = this.hooks.label(drag.handle.line);
@@ -519,7 +524,11 @@ export class ChartView {
     this.bubble.hidden = true;
     this.chart.applyOptions({ handleScroll: SCROLL, handleScale: SCALE });
     const last = drag.last;
-    if (cancelled || !last || !drag.moved || last.outcome === "nohold" || last.price === drag.origin) {
+    // nothing changes unless the finger let go away from where it went down, at a price that
+    // differs from the origin as rounded the same way (an average price is not on the tick grid)
+    const back = Math.abs(drag.y - drag.sy) <= drag.slop;
+    const same = last != null && (last.price === drag.origin || last.price === drag.originSnap);
+    if (cancelled || !last || !drag.moved || back || same || last.outcome === "nohold") {
       drag.handle.line = { ...drag.handle.line, price: drag.origin };
       drag.handle.pl.applyOptions({ price: drag.origin });
       this.relabel();
@@ -890,6 +899,16 @@ export class ChartView {
     const width = this.box.clientWidth;
     type Box = { l: number; r: number; t: number; b: number };
     const taken: Box[] = [];
+    // buttons laid over the chart ([자동 맞춤] [최근 봉으로], time-unit row): chips stay off them
+    // (mini 12/9 C: a chip set below its line went under the button row)
+    const own = this.box.getBoundingClientRect();
+    const blocks: Box[] = [];
+    for (const b of document.querySelectorAll<HTMLElement>(".charttools > button, .ovl .seg")) {
+      const r = b.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      blocks.push({ l: r.left - own.left, r: r.right - own.left, t: r.top - own.top, b: r.bottom - own.top });
+    }
+    taken.push(...blocks);
     const shown: { handle: Handle; y: number }[] = [];
     for (const handle of this.handles.values()) {
       const y = this.candles.priceToCoordinate(handle.line.price);

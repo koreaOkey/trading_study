@@ -1618,10 +1618,39 @@ export class SessionScreen {
   private playButtons(cls: string, done: boolean): HTMLElement[] {
     const c = cls ? `${cls} ` : "";
     return [
-      h("button", { type: "button", class: `${c}pri step1`, "aria-label": "한 봉", title: "한 봉 (Space)", disabled: done, onclick: () => this.stepOne() }, "▶"),
+      this.tapButton(h("button", { type: "button", class: `${c}pri step1`, "aria-label": "한 봉", title: "한 봉 (Space)", disabled: done }, "▶"), "step1", () => this.stepOne()),
       this.ffButton(cls, done),
-      h("button", { type: "button", class: `${c}tofill`, "aria-label": "다음 체결까지", title: "다음 체결까지 (F)", disabled: done, onclick: () => this.stepToFill() }, "⏭"),
+      this.tapButton(h("button", { type: "button", class: `${c}tofill`, "aria-label": "다음 체결까지", title: "다음 체결까지 (F)", disabled: done }, "⏭"), "tofill", () => this.stepToFill()),
     ];
+  }
+
+  private tapDown: { key: string; x: number; y: number } | null = null;
+  private tapFired = 0;
+
+  /**
+   * A button that is redrawn on every step (▶ ⏭): a quick second tap whose press lands on
+   * the old button and release on the new one has no click (mini 12/9 E). Fire on the
+   * release instead, on whichever copy of the button is under the finger; click stays for
+   * the keyboard.
+   */
+  private tapButton(el: HTMLElement, key: string, fn: () => void): HTMLElement {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button > 0) return;
+      this.tapDown = { key, x: e.clientX, y: e.clientY };
+    });
+    el.addEventListener("pointerup", (e) => {
+      const d = this.tapDown;
+      this.tapDown = null;
+      if ((el as HTMLButtonElement).disabled || !d || d.key !== key) return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 14) return; // slid off: not a tap
+      this.tapFired = performance.now();
+      fn();
+    });
+    el.addEventListener("click", () => {
+      if (performance.now() - this.tapFired < 600) return; // already done on the release
+      fn();
+    });
+    return el;
   }
 
   private stepToFill(): void {

@@ -532,3 +532,10 @@ FluidTrades SMC Lite(`fluidtrades_smc_lite.pine`, MPL-2.0, 원작자 표기 유�
 **mini iOS 시뮬레이터(Safari) 실제 터치 뒤 고침 (2026-12-09, 문제 A)** — 보고서 `~/hc-work/trading-study-mobile/emu-ios-20261209/`
 - 비켜 놓인 칩(`.handle.off`)을 움직이지 않고 탭하면, 끄는 칩이 선 높이로 돌아가 손가락 밑에서 사라지고 WebKit은 pointerup을 손가락 밑 캔버스로 보내 끌기가 안 끝났다(`.handle.on`·말풍선이 남고 차트 끌기 막힘). → 포인터 캡처는 칩에, move·up·cancel은 끄는 동안 `window`(capture)에서 듣는다. 누른 칩은 누른 자리(비켜 놓인 자리)를 지키며 손가락과 함께 움직이고 선까지 눈금을 그린다.
 - 끝까지 시험에 WebKit 기기(`iphone-webkit` 393×852, `ipad-webkit` 820×1180)와 [iOS A] 검사를 더했다: Safari처럼 pointerdown은 칩에, pointerup은 그 순간 손가락 밑 요소에 보내 끌기가 끝나는지(옛 빌드 233a087은 여기서 실패: 손가락 밑 CANVAS, `.on` 남음). Linux WebKit은 `sudo apt` 없이 쓰려고 부족한 라이브러리 4개(libavif16, libgstreamer-plugins-bad1.0-0, libgav1-1, libyuv0)를 `apt-get download`로 받아 `~/.cache/ms-playwright/webkit-2388/minibrowser-wpe/sys/lib/`에 풀었다.
+
+**mini 재시험(b212d2a) 뒤 고침 (2026-12-09, 문제 B~E)** — 보고서 `~/hc-work/trading-study-mobile/emu-r2-20261209/`
+- B (운영 화면에 있던 문제): 주문선 칩을 가로로만 끌어도(세로 0) 끌기로 인정되고, 평단(호가 단위 아님)이 호가로 반올림돼 '다른 가격'이 되어 포지션선이 전량 청산되거나 손절이 본전 근처로 옮겨졌다. → 끌기 인정은 **세로 이동이 탭 여유를 넘을 때만**, 놓은 자리가 누른 자리에서 탭 여유 안이면 아무 일 없음, 비교는 반올림 대 반올림(누를 때 그 선을 반올림한 가격과 같으면 아무 일 없음). 모든 주문선(포지션·손절·목표·지정가·빠른 주문선)이 같은 `dragAt`/`dragEnd`를 쓴다.
+- C: 비켜 놓인 칩이 차트 위 [자동 맞춤]·[최근 봉으로] 줄이나 시간 단위 줄 밑으로 들어갔다. → `placeChips`가 그 버튼들 자리를 이미 찬 자리로 보고 피한다.
+- D (보안): 이미 열린 탭에서 `#token=…&s/…` 링크를 다시 열면 해시만 바뀌어 토큰이 주소창에 남았다. → `hashchange` 때도 토큰을 꺼내고 지운다.
+- E: ▶·⏭는 봉 응답마다 다시 그려져, 누른 사이에 단추가 바뀌면 click이 생기지 않았다(누름은 옛 단추, 뗌은 새 단추). → 이 두 단추는 **뗄 때(pointerup)** 실행하고, 손가락 밑 어느 사본이든 같은 단추면 받는다. click은 키보드용으로 남기고 중복은 막는다.
+- 끝까지 시험에 [mini B·C·D·E] 검사 추가. 옛 빌드 b212d2a에서 B(국장 폴드·코인 아이폰 WebKit)·D·E(WebKit)가 실패하는 것을 확인했고 새 빌드에서 통과. C는 옛 빌드에서도 이 시험 화면에서는 재현되지 않아 지킴 검사로 둔다.

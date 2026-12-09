@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import re
 import time
 import traceback
 from pathlib import Path
@@ -357,6 +358,7 @@ def flow(r: Run, market: str) -> None:
         r.drag_to(".handle.buy.quick .chip", r.current_y() - 28)
     # [mini 2] 지정가 칩이 생겨 몰려도 모든 주문선 칩이 손가락으로 잡힌다 (일봉으로 더 몰리게)
     covered = []
+    under_tools: list[Any] = []
     for res_name in ("일", None):
         if res_name and page.locator(".ovl .seg button", has_text=res_name).count():
             page.locator(".ovl .seg button", has_text=res_name).first.click()
@@ -370,6 +372,12 @@ def flow(r: Run, market: str) -> None:
             )
             if not ok:
                 covered.append((res_name or "판단 봉", chips.nth(i).inner_text().replace("\n", " ")))
+        under_tools += page.evaluate(
+            """() => { const out = []; const bs = [...document.querySelectorAll('.charttools > button, .ovl .seg')].map((b) => b.getBoundingClientRect()).filter((r) => r.width);
+              for (const c of document.querySelectorAll('.handle:not([hidden]) .chip')) { const r = c.getBoundingClientRect();
+                for (const b of bs) if (r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top) out.push(c.innerText.replace(/\\n/g, ' ')); }
+              return out; }"""
+        )
         if res_name:
             r.shot("crowded-daily")
             # [iOS A] 비켜 놓인 칩(.handle.off)을 움직이지 않고 탭 → 끌기 상태가 남으면 안 된다
@@ -421,6 +429,7 @@ def flow(r: Run, market: str) -> None:
                     time.sleep(1.5)
                     break
     r.check("[mini 2] 가려져 못 잡는 칩 없음", not covered, covered)
+    r.check("[mini C] 차트 위 버튼 줄 밑에 들어간 칩 없음", not under_tools, under_tools)
     # 토스트 '취소'로 방금 건 지정가를 거둔다 (안 보이면 칩 ×)
     mine = page.locator(".handle.buy:not(.quick) .chip", has_text="지정가")
     if mine.count():
@@ -471,6 +480,33 @@ def flow(r: Run, market: str) -> None:
         time.sleep(1.0)
         s = r.session()
         r.check("포지션선 탭(안 움직임) = 아무 일 없음", len(s["intents"]) == i0 and len(s["live"]["fills"]) == n0, s["intents"][i0:])
+        # [mini B] 가로로만 끈 선(차트를 옮기려던 손가락)은 아무 일 없음: 포지션선이 반올림 가격으로 가서
+        # 전량 청산·손절 이동이 됐었다. 모든 주문선 칩에 대해 본다.
+        moved_any = []
+        for sel in (".handle.pos .chip", ".handle.stop .chip", ".handle.buy:not(.quick) .chip", ".handle.sell:not(.quick) .chip"):
+            if not page.locator(sel).count():
+                continue
+            a = r.grip(sel)
+            i1, n1, u1 = len(r.session()["intents"]), len(r.live()["fills"]), r.live()["position_units"]
+            r.f.down(a)
+            r.f.move(a, (max(8, a[0] - 90), a[1]), steps=8)
+            r.f.up()
+            time.sleep(1.0)
+            s2 = r.session()
+            if len(s2["intents"]) != i1 or len(s2["live"]["fills"]) != n1 or s2["live"]["position_units"] != u1:
+                moved_any.append({"sel": sel, "intents": s2["intents"][i1:]})
+        r.check("[mini B] 가로로만 끈 주문선 = 아무 일 없음(포지션·손절·지정가)", not moved_any, moved_any)
+        # 아래로 끌었다가 제자리로 돌아와 놓기 = 아무 일 없음
+        a = r.grip(".handle.pos .chip")
+        i1, n1 = len(r.session()["intents"]), len(r.live()["fills"])
+        r.f.down(a)
+        r.f.move(a, (a[0], a[1] + 40), steps=6)
+        r.f.move((a[0], a[1] + 40), (a[0], a[1] + 1), steps=6)
+        r.f.up()
+        time.sleep(1.0)
+        s2 = r.session()
+        r.check("[mini B] 끌었다 제자리에 놓은 포지션선 = 아무 일 없음", len(s2["intents"]) == i1 and len(s2["live"]["fills"]) == n1, s2["intents"][i1:])
+        live = r.live()
         n0 = len(live["fills"])
         bub = r.drag_to(".handle.pos .chip", min(cy, pb[1]) - 70)
         live = r.live()
@@ -497,6 +533,25 @@ def flow(r: Run, market: str) -> None:
         r.check("재현: 빠른 매도선으로 매도", len(live["fills"]) == n0 + 1 and live["position_units"] < held0)
     r.shot("replay-done")
 
+    # ── [mini E] ▶ 두 번 빨리: 두 번째 탭이 누르는 사이 단추가 다시 그려져도(첫 봉 응답) 빠지지 않는다
+    c0 = r.session()["cursor_s"]
+    btn = page.locator(".sheet-row button.step1")
+    bb = btn.bounding_box()
+    assert bb is not None
+    spot = (bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2)
+    r.f.down(spot)
+    r.f.up()
+    r.f.down(spot)
+    time.sleep(1.0)  # 첫 탭의 응답으로 단추가 다시 그려지는 동안 누르고 있음
+    r.f.up()
+    time.sleep(1.2)
+    c1 = r.session()["cursor_s"]
+    c2_ok = c1 > c0
+    page.locator(".sheet-row button.step1").click()
+    time.sleep(1.0)
+    c2 = r.session()["cursor_s"]
+    r.check("[mini E] ▶ 빠른 두 번 = 두 봉 (다시 그려지는 동안 뗀 탭도 먹음)", c2_ok and (c1 - c0) >= 2 * (c2 - c1) * 0.99, {"two_taps": c1 - c0, "one_tap": c2 - c1})
+
     # ── 6) 끝내기·채점
     r.step(2)
     if page.locator(".grab").is_visible():
@@ -509,6 +564,12 @@ def flow(r: Run, market: str) -> None:
     s = r.session()
     r.check("끝내기 → 채점", s["phase"] == "finished" and s.get("score") is not None)
     r.check("끝난 판에는 빠른 주문선 없음", page.locator(".handle.quick").count() == 0)
+    # [mini D] 이미 열린 탭에서 #token=…&s/… 링크를 다시 열면(해시만 바뀜) 주소창에서 토큰이 빠져야 한다
+    sid = m.group(0) if (m := re.search(r"[0-9a-f]{24}", page.url)) else ""
+    page.evaluate("([t, sid]) => { location.hash = '#token=' + encodeURIComponent(t) + '&s/' + sid; }", [r.token, sid])
+    time.sleep(1.2)
+    href = page.evaluate("() => location.href")  # page.url은 replaceState를 늦게 따라온다
+    r.check("[mini D] 해시로 다시 연 토큰은 주소창에서 지워짐", "token=" not in href and sid in href, href.replace(r.token, "<토큰>"))
     r.shot("score")
 
 

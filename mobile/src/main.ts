@@ -257,5 +257,10 @@ async function renderHome(): Promise<void> {
 }
 
 takeTokenFromHash();
-window.addEventListener("hashchange", route);
+// a #token=… link opened again in a tab that is already open only changes the hash:
+// take the token out of the address bar then too (mini 12/9 D)
+window.addEventListener("hashchange", () => {
+  takeTokenFromHash();
+  route();
+});
 route();
