@@ -191,7 +191,7 @@ class Run:
         ))
 
     def peek(self, sel: str, dy: float) -> str | None:
-        """Move a line a little, read the bubble, put it back (no order)."""
+        """Move a line a little (past the 12px touch slop, or nothing shows), read the bubble, put it back (no order)."""
         a = self.grip(sel)
         self.f.down(a)
         self.f.move(a, (a[0], a[1] + dy), steps=6)
@@ -292,8 +292,8 @@ def flow(r: Run, market: str) -> None:
 
     # ── 2) 봉 진행: 빠른 주문선이 현재가를 따라온다 (매수선은 아래, 매도선은 위)
     r.step(3)
-    below = r.peek(".handle.buy.quick .chip", 6)
-    above = r.peek(".handle.sell.quick .chip", -6)
+    below = r.peek(".handle.buy.quick .chip", 16)
+    above = r.peek(".handle.sell.quick .chip", -16)
     r.check("봉 진행 뒤 빠른 매수선은 현재가 아래", below is not None and "아래" in below, below)
     flat = r.live()["position_units"] == 0  # the stop or a target may have closed it meanwhile
     r.check(
@@ -483,19 +483,31 @@ def flow(r: Run, market: str) -> None:
         # [mini B] 가로로만 끈 선(차트를 옮기려던 손가락)은 아무 일 없음: 포지션선이 반올림 가격으로 가서
         # 전량 청산·손절 이동이 됐었다. 모든 주문선 칩에 대해 본다.
         moved_any = []
+        shown_any = []
+        # [mini F] 누르기만·가로 끌기(세로 여유 안) 동안은 말풍선·반올림 가격·칩 테두리가 나오지 않는다
+        f_js = """(sel) => { const c = document.querySelector(sel); const b = document.querySelector('.bubble');
+            return { text: c ? c.textContent : null, on: !!(c && c.closest('.handle.on')), bubble: !!(b && !b.hidden) }; }"""
         for sel in (".handle.pos .chip", ".handle.stop .chip", ".handle.buy:not(.quick) .chip", ".handle.sell:not(.quick) .chip"):
             if not page.locator(sel).count():
                 continue
             a = r.grip(sel)
             i1, n1, u1 = len(r.session()["intents"]), len(r.live()["fills"]), r.live()["position_units"]
+            before = page.evaluate(f_js, sel)
             r.f.down(a)
-            r.f.move(a, (max(8, a[0] - 90), a[1]), steps=8)
+            time.sleep(0.3)
+            pressed = page.evaluate(f_js, sel)
+            r.f.move(a, (max(8, a[0] - 90), a[1] + (9 if r.f.cdp else 3)), steps=8)
+            side = page.evaluate(f_js, sel)
+            for label, st in (("press", pressed), ("sideways", side)):
+                if st["bubble"] or st["on"] or st["text"] != before["text"]:
+                    shown_any.append({"sel": sel, "at": label, "before": before["text"], "now": st})
             r.f.up()
             time.sleep(1.0)
             s2 = r.session()
             if len(s2["intents"]) != i1 or len(s2["live"]["fills"]) != n1 or s2["live"]["position_units"] != u1:
                 moved_any.append({"sel": sel, "intents": s2["intents"][i1:]})
         r.check("[mini B] 가로로만 끈 주문선 = 아무 일 없음(포지션·손절·지정가)", not moved_any, moved_any)
+        r.check("[mini F] 누르기·가로 끌기 동안 말풍선·가격 미리보기·칩 표시 그대로", not shown_any, shown_any)
         # 아래로 끌었다가 제자리로 돌아와 놓기 = 아무 일 없음
         a = r.grip(".handle.pos .chip")
         i1, n1 = len(r.session()["intents"]), len(r.live()["fills"])

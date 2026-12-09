@@ -463,7 +463,8 @@ export class ChartView {
     window.addEventListener("pointermove", this.winMove, true);
     window.addEventListener("pointerup", this.winUp, true);
     window.addEventListener("pointercancel", this.winCancel, true);
-    handle.el.classList.add("on");
+    // the pressed chip comes on top (it may sit over a neighbour) but shows nothing else yet
+    handle.el.classList.add("held");
     this.chart.applyOptions({ handleScroll: false, handleScale: false });
     this.dragMove(e);
   }
@@ -492,25 +493,35 @@ export class ChartView {
     drag.y = clientY;
     // Only up/down counts: a price line has no sideways meaning, and a sideways swipe
     // (moving the chart) once took the position line to a rounded price and closed it (mini 12/9 B).
-    if (Math.abs(clientY - drag.sy) > drag.slop) drag.moved = true;
+    if (!drag.moved) {
+      // the origin as a drop would round it (an average price is not on the tick grid)
+      if (drag.originSnap == null) drag.originSnap = this.hooks.describe(drag.handle.line, drag.origin, drag.origin).price;
+      if (Math.abs(clientY - drag.sy) <= drag.slop) return;
+      drag.moved = true;
+    }
+    // Until the finger passes the slop up or down nothing shows: no bubble, no rounded
+    // price on the chip or axis, no outline (mini 12/9 F: a press read "손절 9,950 (넓힘)").
+    drag.handle.el.classList.add("on");
     const rect = this.box.getBoundingClientRect();
     const finger = clientY - rect.top;
     const y = finger + drag.offset;
-    // until it is a real drag the line stays put (a press only shows what it is)
-    const raw = drag.moved ? (this.snap?.(y) ?? this.candles.coordinateToPrice(y)) : drag.origin;
+    const raw = this.snap?.(y) ?? this.candles.coordinateToPrice(y);
     if (raw == null) return;
     const text = this.hooks.describe(drag.handle.line, raw, drag.origin);
     drag.last = text;
-    if (!drag.moved) drag.originSnap = text.price;
     drag.handle.line = { ...drag.handle.line, price: text.price };
     drag.handle.pl.applyOptions({ price: text.price });
     drag.handle.text.textContent = this.hooks.label(drag.handle.line);
     this.bubble.hidden = false;
     this.bubble.textContent = text.text;
     this.bubble.className = `bubble${text.outcome === "fill" ? " fill" : ""}${text.outcome === "nohold" ? " warn" : ""}`;
+    // measure at the left edge (full width to wrap in): a long text on a phone wraps
+    // instead of running off the screen (iPhone 393px, 7-digit prices)
+    this.bubble.style.left = "0px";
     const w = this.bubble.offsetWidth;
+    const bh = this.bubble.offsetHeight;
     this.bubble.style.left = `${Math.max(6, Math.min(rect.width - w - 6, clientX - rect.left - w / 2))}px`;
-    this.bubble.style.top = `${Math.max(4, y - 52)}px`;
+    this.bubble.style.top = `${Math.max(4, y - bh - 22)}px`;
   }
 
   private dragEnd(e: PointerEvent, cancelled = false): void {
@@ -520,7 +531,7 @@ export class ChartView {
     window.removeEventListener("pointermove", this.winMove, true);
     window.removeEventListener("pointerup", this.winUp, true);
     window.removeEventListener("pointercancel", this.winCancel, true);
-    drag.handle.el.classList.remove("on");
+    drag.handle.el.classList.remove("on", "held");
     this.bubble.hidden = true;
     this.chart.applyOptions({ handleScroll: SCROLL, handleScale: SCALE });
     const last = drag.last;
