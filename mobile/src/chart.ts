@@ -58,6 +58,8 @@ interface DragState {
   moved: boolean; // went past the tap slop once: a real drag
   slop: number;
   offset: number; // line y − finger y at the press: the line moves with the finger, no jump
+  chipDy: number; // line y − chip y at the press: a chip set off its line stays under the finger
+  chipRight: string;
 }
 
 /** A line press that never moves this far is a tap, not a drop (a jittery tap on the
@@ -411,10 +413,8 @@ export class ChartView {
       chip.append(x);
     }
     el.append(chip);
+    // move/up/cancel are heard on window while a line is held (see dragStart)
     el.addEventListener("pointerdown", (e) => this.dragStart(e, handle));
-    el.addEventListener("pointermove", (e) => this.dragMove(e));
-    el.addEventListener("pointerup", (e) => this.dragEnd(e));
-    el.addEventListener("pointercancel", (e) => this.dragEnd(e, true));
     this.layer.append(el);
     this.handles.set(line.id, handle);
   }
@@ -446,16 +446,29 @@ export class ChartView {
       moved: false,
       slop: e.pointerType === "mouse" ? TAP_SLOP_MOUSE : TAP_SLOP_TOUCH,
       offset: lineY == null ? 0 : lineY - (e.clientY - top),
+      chipDy: lineY == null ? 0 : lineY - (Number.parseFloat(handle.el.style.top) || lineY),
+      chipRight: handle.el.style.right,
     };
+    // Capture on the chip (the strip .handle is pointer-events none: WebKit then sends
+    // pointerup to whatever is under the finger), and hear the end on window anyway, so a
+    // press always ends (mini iOS 12/9: a stuck drag blocked chart panning).
+    const chip = (handle.el.firstElementChild as HTMLElement | null) ?? handle.el;
     try {
-      handle.el.setPointerCapture(e.pointerId);
+      chip.setPointerCapture(e.pointerId);
     } catch {
       // capture is best effort
     }
+    window.addEventListener("pointermove", this.winMove, true);
+    window.addEventListener("pointerup", this.winUp, true);
+    window.addEventListener("pointercancel", this.winCancel, true);
     handle.el.classList.add("on");
     this.chart.applyOptions({ handleScroll: false, handleScale: false });
     this.dragMove(e);
   }
+
+  private readonly winMove = (e: PointerEvent) => this.dragMove(e);
+  private readonly winUp = (e: PointerEvent) => this.dragEnd(e);
+  private readonly winCancel = (e: PointerEvent) => this.dragEnd(e, true);
 
   private dragMove(e: PointerEvent): void {
     const drag = this.drag;
@@ -499,6 +512,9 @@ export class ChartView {
     const drag = this.drag;
     if (!drag || e.pointerId !== drag.pointer) return;
     this.drag = null;
+    window.removeEventListener("pointermove", this.winMove, true);
+    window.removeEventListener("pointerup", this.winUp, true);
+    window.removeEventListener("pointercancel", this.winCancel, true);
     drag.handle.el.classList.remove("on");
     this.bubble.hidden = true;
     this.chart.applyOptions({ handleScroll: SCROLL, handleScale: SCALE });
@@ -888,9 +904,9 @@ export class ChartView {
       if (handle.el.dataset.price !== ps) handle.el.dataset.price = ps;
       shown.push({ handle, y });
     }
-    const put = (handle: Handle, top: number, right: number, lineY: number) => {
+    const put = (handle: Handle, top: number, right: number | string, lineY: number) => {
       handle.el.style.top = `${top}px`;
-      handle.el.style.right = `${right}px`;
+      handle.el.style.right = typeof right === "number" ? `${right}px` : right;
       const off = Math.round(lineY - top);
       handle.el.classList.toggle("off", off !== 0);
       if (off !== 0) {
@@ -904,11 +920,16 @@ export class ChartView {
     };
     // the line in the hand and the quick chips keep their spot
     for (const { handle, y } of shown) {
-      const dragging = this.drag?.handle === handle;
-      if (!handle.line.quick && !dragging) continue;
+      const drag = this.drag?.handle === handle ? this.drag : null;
+      if (!handle.line.quick && !drag) continue;
+      if (drag) {
+        // stays under the finger where it was pressed (a chip set off its line too),
+        // on top of everything (z-index), others need not dodge it
+        put(handle, y - drag.chipDy, drag.chipRight || axis, y);
+        continue;
+      }
       const { w, h } = size(handle);
       put(handle, y, axis, y);
-      if (dragging) continue; // on top of everything (z-index), others need not dodge it
       taken.push({ l: 6, r: 6 + w, t: y - h / 2, b: y + h / 2 });
     }
     const rest = shown.filter(({ handle }) => !handle.line.quick && this.drag?.handle !== handle).sort((a, b) => a.y - b.y);

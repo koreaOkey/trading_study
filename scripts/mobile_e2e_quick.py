@@ -41,6 +41,10 @@ DEVICES: dict[str, dict[str, Any]] = {
     "fold-open": {"viewport": {"width": 884, "height": 1104}, "scale": 2.0, "mobile": True, "touch": True},
     # 아이패드 프로 11 세로
     "ipad-pro-11": {"viewport": {"width": 834, "height": 1194}, "scale": 2.0, "mobile": False, "touch": True},
+    # Safari 엔진(WebKit): 아이폰 15 · 아이패드 에어 세로. Playwright WebKit은 터치 끌기를 못 보내서
+    # 포인터는 마우스로 보낸다(포인터 캡처·pointerup 대상은 WebKit 동작 그대로). 화면·배치는 터치 기기.
+    "iphone-webkit": {"viewport": {"width": 393, "height": 852}, "scale": 3.0, "mobile": True, "touch": True, "engine": "webkit", "finger": "mouse"},
+    "ipad-webkit": {"viewport": {"width": 820, "height": 1180}, "scale": 2.0, "mobile": True, "touch": True, "engine": "webkit", "finger": "mouse"},
     # 맥북 마우스
     "macbook": {"viewport": {"width": 1440, "height": 900}, "scale": 2.0, "mobile": False, "touch": False},
 }
@@ -368,6 +372,44 @@ def flow(r: Run, market: str) -> None:
                 covered.append((res_name or "판단 봉", chips.nth(i).inner_text().replace("\n", " ")))
         if res_name:
             r.shot("crowded-daily")
+            # [iOS A] 비켜 놓인 칩(.handle.off)을 움직이지 않고 탭 → 끌기 상태가 남으면 안 된다
+            # (Safari: 칩이 선 높이로 돌아가 손가락 밑에서 사라지고 pointerup이 캔버스로 가서 .on·말풍선이 남았다)
+            off = page.locator(".handle.off:not([hidden]) .chip")
+            tapped = None
+            if off.count():
+                i0 = len(r.session()["intents"])
+                box = off.first.bounding_box()
+                assert box is not None
+                spot = (box["x"] + 12, box["y"] + box["height"] / 2)
+                tapped = off.first.inner_text().replace("\n", " ")
+                r.f.down(spot)
+                time.sleep(0.3)
+                r.f.up()
+                time.sleep(0.6)
+                state = page.evaluate("() => ({ on: document.querySelectorAll('.handle.on').length, bubble: !document.querySelector('.bubble') || document.querySelector('.bubble').hidden, dragging: window.__trfjView.dragging, scroll: !!window.__trfjChart.options().handleScroll })")
+                r.check("[iOS A] 비켜 놓인 칩 탭 뒤 끌기 상태 풀림(.on 없음·말풍선 숨김·차트 끌기 돌아옴)", state["on"] == 0 and state["bubble"] and not state["dragging"] and state["scroll"], {"chip": tapped, **state})
+                r.check("[iOS A] 비켜 놓인 칩 탭 = 주문 없음", len(r.session()["intents"]) == i0)
+                # Safari 터치처럼: pointerdown은 칩에, pointerup은 그 순간 손가락 밑 요소(옛 빌드는 칩이
+                # 선으로 돌아가 캔버스)로 보낸다. 어느 엔진에서도 같은 길을 재현한다.
+                if page.locator(".handle.off:not([hidden]) .chip").count():
+                    state = page.locator(".handle.off:not([hidden]) .chip").first.evaluate(
+                        """async (chip) => {
+                          const r = chip.getBoundingClientRect(); const x = r.left + 12, y = r.top + r.height / 2;
+                          const o = { pointerId: 77, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, bubbles: true, cancelable: true, composed: true };
+                          chip.dispatchEvent(new PointerEvent('pointerdown', o));
+                          await new Promise((k) => requestAnimationFrame(() => requestAnimationFrame(k)));
+                          const under = document.elementFromPoint(x, y);
+                          (under || document.body).dispatchEvent(new PointerEvent('pointerup', o));
+                          await new Promise((k) => requestAnimationFrame(() => requestAnimationFrame(k)));
+                          return { under: under ? under.tagName + (chip.contains(under) ? '(칩)' : '') : null,
+                            on: document.querySelectorAll('.handle.on').length, dragging: window.__trfjView.dragging,
+                            bubble: !document.querySelector('.bubble') || document.querySelector('.bubble').hidden,
+                            scroll: !!window.__trfjChart.options().handleScroll };
+                        }"""
+                    )
+                    r.check("[iOS A] Safari식 pointerup(손가락 밑 요소)에도 끌기 끝남", state["on"] == 0 and not state["dragging"] and state["bubble"] and state["scroll"], state)
+                    r.check("[iOS A] 누른 칩이 손가락 밑에 그대로", "(칩)" in str(state["under"]), state["under"])
+            r.checks.append({"name": "[iOS A] 비켜 놓인 칩 있음(정보)", "ok": True, "detail": tapped})
             if page.locator(".handle.pos .chip").count():
                 bub = r.peek(".handle.pos .chip", -24)
                 r.check("[mini 2] 몰린 곳에서 포지션 칩을 잡으면 포지션선이 잡힘", bub is not None and any(k in bub for k in ("익절", "(SL)", "손절은 현재가")), bub)
@@ -516,9 +558,19 @@ def main() -> int:
     results: list[dict[str, Any]] = []
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(executable_path=args.exe) if args.exe else p.chromium.launch()
+            browsers: dict[str, Any] = {}
+
+            def engine(name: str) -> Any:
+                if name not in browsers:
+                    if name == "webkit":
+                        browsers[name] = p.webkit.launch()
+                    else:
+                        browsers[name] = p.chromium.launch(executable_path=args.exe) if args.exe else p.chromium.launch()
+                return browsers[name]
+
             for dev in args.devices.split(","):
                 spec = DEVICES[dev]
+                browser = engine(spec.get("engine", "chromium"))
                 for market in args.markets.split(","):
                     tag = f"{dev}-{market}"
                     print(f"== {tag}", flush=True)
@@ -536,7 +588,7 @@ def main() -> int:
                     page.evaluate("localStorage.setItem('trfj.guide1', '1'); localStorage.setItem('trfj.prefs', JSON.stringify({autoFinish: false, speed: 'normal'}))")
                     page.reload()
                     page.wait_for_selector("text=새 판")
-                    r = Run(page, Finger(page, spec["touch"]), out, tag, args.token, args.shots == "all" or dev in args.shots.split(","))
+                    r = Run(page, Finger(page, spec["touch"] and spec.get("finger") != "mouse"), out, tag, args.token, args.shots == "all" or dev in args.shots.split(","))
                     crashed = None
                     try:
                         flow(r, market)
@@ -557,7 +609,8 @@ def main() -> int:
                     })
                     print(f"-- {tag}: {len(r.checks) - len(failed)}/{len(r.checks)} ok, console {len(errors)}, overflow {len(r.overflow)}{', CRASH ' + crashed if crashed else ''}", flush=True)
                     ctx.close()
-            browser.close()
+            for b in browsers.values():
+                b.close()
     finally:
         if server:
             server.terminate()

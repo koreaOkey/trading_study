@@ -528,3 +528,7 @@ FluidTrades SMC Lite(`fluidtrades_smc_lite.pine`, MPL-2.0, 원작자 표기 유�
 3. 탭 여유 6px(≈1mm)라 살짝 미끄러진 탭이 25% 지정가로 조용히 쌓였다. → 터치 12px·마우스 5px. 빠른 주문선을 끌어 지정가가 걸리면 '지정가 매수 25% 걸림 · 가격 [취소]' 토스트(5초).
 4. 끄는 빠른 매수 칩이 빠른 매도 칩 밑으로 들어갔다. → 끄는 칩이 맨 위.
 - 끝까지 시험에 [mini 1~4] 재현 검사를 더했다(사라진 토스트 자리 탭 = 체결 그대로, 9px 미끄러진 탭 = 주문 없음, '걸림 · 취소' 토스트와 취소, 일봉으로 몰았을 때 가려져 못 잡는 칩 없음·포지션 칩을 잡으면 포지션선, 끄는 칩이 맨 위).
+
+**mini iOS 시뮬레이터(Safari) 실제 터치 뒤 고침 (2026-12-09, 문제 A)** — 보고서 `~/hc-work/trading-study-mobile/emu-ios-20261209/`
+- 비켜 놓인 칩(`.handle.off`)을 움직이지 않고 탭하면, 끄는 칩이 선 높이로 돌아가 손가락 밑에서 사라지고 WebKit은 pointerup을 손가락 밑 캔버스로 보내 끌기가 안 끝났다(`.handle.on`·말풍선이 남고 차트 끌기 막힘). → 포인터 캡처는 칩에, move·up·cancel은 끄는 동안 `window`(capture)에서 듣는다. 누른 칩은 누른 자리(비켜 놓인 자리)를 지키며 손가락과 함께 움직이고 선까지 눈금을 그린다.
+- 끝까지 시험에 WebKit 기기(`iphone-webkit` 393×852, `ipad-webkit` 820×1180)와 [iOS A] 검사를 더했다: Safari처럼 pointerdown은 칩에, pointerup은 그 순간 손가락 밑 요소에 보내 끌기가 끝나는지(옛 빌드 233a087은 여기서 실패: 손가락 밑 CANVAS, `.on` 남음). Linux WebKit은 `sudo apt` 없이 쓰려고 부족한 라이브러리 4개(libavif16, libgstreamer-plugins-bad1.0-0, libgav1-1, libyuv0)를 `apt-get download`로 받아 `~/.cache/ms-playwright/webkit-2388/minibrowser-wpe/sys/lib/`에 풀었다.
