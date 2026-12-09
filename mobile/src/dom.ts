@@ -96,15 +96,26 @@ export function toastAction(text: string, label: string, fn: () => void, ms = 30
   }
   const box = el;
   const btn = h("button", { type: "button", class: "toast-act" }, label);
-  btn.addEventListener("click", () => {
-    window.clearTimeout(toastTimer);
+  const shown = Date.now();
+  // Only while it is on screen: a faded toast must not catch taps (it once undid a
+  // fill minutes later when the 주 tab under it was tapped).
+  const expire = () => {
+    btn.disabled = true;
     box.classList.remove("show");
+  };
+  btn.addEventListener("click", () => {
+    if (btn.disabled || !box.classList.contains("show") || Date.now() - shown > ms + 250) {
+      expire();
+      return;
+    }
+    window.clearTimeout(toastTimer);
+    expire();
     fn();
   });
   box.replaceChildren(h("span", {}, text), btn);
   box.className = "toast info act show";
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => box.classList.remove("show"), ms);
+  toastTimer = window.setTimeout(expire, ms);
 }
 
 export function signedR(value: number | null | undefined, digits = 2): string {

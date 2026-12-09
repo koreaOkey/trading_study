@@ -92,6 +92,9 @@ from fractal_journal.practice_swing_scoring import score_swing
 # The replay cursor sits one second before the open after selectDate (12/5
 # record: 13:29:59Z for a 13:30Z open); past open + 60 s means D0 was revealed.
 LOCK_GRACE_SECONDS = 60
+# 되돌리기 is for the fill just made (the phone offers it for 3 s); later it is refused
+# even if no bar went by, so a stray tap cannot quietly undo an old fill.
+UNDO_WINDOW_SECONDS = 60
 MIN_FINISH_D0_BARS = 10
 
 
@@ -863,6 +866,9 @@ class PracticeService:
         session, _plan = self._require_trading(session_id)
         dropped = tuple(i for i in session.intents if i.seq >= from_seq)
         if not dropped or any(i.replay_time_s != cursor_s for i in dropped):
+            raise PracticeError(PracticeErrorCode.UNDO_TOO_LATE)
+        age = (self._clock() - dropped[0].recorded_at_utc).total_seconds()
+        if age > UNDO_WINDOW_SECONDS:
             raise PracticeError(PracticeErrorCode.UNDO_TOO_LATE)
         kept = tuple(i for i in session.intents if i.seq < from_seq)
         return self._store.save(session.model_copy(update={"intents": kept})), dropped

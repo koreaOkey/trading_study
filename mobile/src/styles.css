@@ -199,14 +199,14 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .future.narrow span { display: none; }
 .future span { margin-top: 8px; font-size: 11px; color: var(--muted); background: var(--screen); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
 .layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
-.handle { position: absolute; left: 0; height: 24px; transform: translateY(-50%); pointer-events: auto; touch-action: none; cursor: ns-resize; display: flex; align-items: center; justify-content: flex-end; }
-.handle .chip { margin-right: 6px; display: inline-flex; align-items: center; gap: 6px; font-family: var(--f-mono); font-size: 12px; padding: 4px 4px 4px 8px; border-radius: 6px; color: #fff; white-space: nowrap; }
+/* only the chip takes presses (a full-width strip once covered other lines' chips: mini 12/9) */
+.handle { position: absolute; left: 0; height: 24px; transform: translateY(-50%); pointer-events: none; touch-action: none; display: flex; align-items: center; justify-content: flex-end; }
+.handle .chip { pointer-events: auto; cursor: ns-resize; touch-action: none; position: relative; margin-right: 6px; display: inline-flex; align-items: center; gap: 6px; font-family: var(--f-mono); font-size: 12px; padding: 4px 4px 4px 8px; border-radius: 6px; color: #fff; white-space: nowrap; }
 .handle.stop .chip { padding-right: 8px; color: #1b1405; }
 .handle.buy .chip { background: var(--up); }
 .handle.sell .chip { background: var(--down); }
 .handle.stop .chip { background: var(--warn); }
 .handle.plan .chip { opacity: .92; }
-.handle.on { z-index: 6; }
 .handle.on .chip { outline: 2px solid var(--accent); outline-offset: 2px; }
 .handle .x { border: 0; background: rgba(255, 255, 255, .25); color: #fff; border-radius: 4px; width: 28px; height: 24px; font-size: 15px; line-height: 1; cursor: pointer; padding: 0; }
 .bubble { position: absolute; z-index: 4; pointer-events: none; background: var(--ink); color: var(--screen); font-size: 12.5px; padding: 6px 10px; border-radius: 8px; white-space: nowrap; }
@@ -318,7 +318,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .stage.flash::after { content: ""; position: absolute; inset: 0; z-index: 9; pointer-events: none; box-shadow: inset 0 0 0 3px var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); animation: fillflash .45s ease-out forwards; }
 @keyframes fillflash { from { opacity: 1; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .stage.flash::after { animation: none; opacity: .6; } }
-.toast.act { display: flex; align-items: center; gap: 12px; pointer-events: auto; }
+.toast.act { display: flex; align-items: center; gap: 12px; pointer-events: none; }
+.toast.act.show { pointer-events: auto; }
 .toast-act { border: 0; border-radius: 8px; padding: 6px 12px; min-height: 34px; background: var(--accent); color: #fff; font-weight: 700; cursor: pointer; }
 .sheet-row .btn.step1, .sheet-row .btn.tofill { min-width: 40px; padding: 0 8px; font-size: 16px; }
 .sheet-row .btn.ff { min-width: 52px; padding: 0 6px; }
@@ -396,13 +397,21 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .handle.buy.trig .chip { color: var(--up); text-shadow: 0 0 3px var(--screen); }
 .handle.sell.trig .chip { color: var(--down); text-shadow: 0 0 3px var(--screen); }
 /* 빠른 주문선: chip on the left edge, outlined + tinted, so it reads apart from resting orders (solid chips), 조건부 (dashed), 손절 (yellow) and the position line (ink) */
-.handle.quick { justify-content: flex-start; pointer-events: none; z-index: 3; }
+.handle.quick { justify-content: flex-start; z-index: 3; }
 .handle.quick .chip { pointer-events: auto; margin: 0 0 0 6px; padding: 4px 10px 4px 8px; font-weight: 600; border: 1.5px solid currentColor; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
 .handle.buy.quick .chip { color: var(--up); background: color-mix(in srgb, var(--up) 16%, var(--screen)); }
 .handle.sell.quick .chip { color: var(--down); background: color-mix(in srgb, var(--down) 16%, var(--screen)); }
 .handle.quick .chip i { font-style: normal; font-size: 14px; }
 .handle.quick.on .chip { background: currentColor; }
 .handle.quick.on .chip .t, .handle.quick.on .chip i { color: #fff; }
+/* the line in the hand is above everything, quick chips included */
+.handle.on, .handle.quick.on { z-index: 6; }
+/* a chip moved off its line (crowded): a tick back to the line by the price axis */
+.handle.off .chip::after { content: ""; position: absolute; right: -6px; top: calc(50% + var(--ct, 0px)); height: var(--ch, 0px); width: 6px; border-right: 2px solid currentColor; opacity: .8; pointer-events: none; }
+.handle.buy.off .chip::after { color: var(--up); }
+.handle.sell.off .chip::after { color: var(--down); }
+.handle.stop.off .chip::after { color: var(--warn); }
+.handle.pos.off .chip::after { color: var(--ink); }
 
 /* §10 ③ */
 .progress { position: absolute; z-index: 6; top: 0; left: 0; right: 0; height: 4px; background: color-mix(in srgb, var(--line) 70%, transparent); pointer-events: none; }

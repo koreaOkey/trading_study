@@ -570,3 +570,29 @@ def test_play_on_a_finished_session_sends_an_error_event(replay: ServerReplay) -
     assert len(chunks) == 1
     assert chunks[0].startswith("event: error\ndata: ")
     assert "session_finished" in chunks[0]
+
+
+def test_undo_refused_a_minute_after_the_fill(tmp_path: Path) -> None:
+    """Even with the cursor unmoved: a stray tap must not undo an old fill."""
+    now = [datetime(2026, 12, 9, 2, 0, tzinfo=UTC)]
+    store = _store(tmp_path / "ms")
+    practice_store = FilePracticeStore(tmp_path / "data")
+    bank = FileProblemBank(tmp_path / "missing.json")
+    service = PracticeService(bank, practice_store, clock=lambda: now[0])
+    replay = ServerReplay(
+        service,
+        practice_store,
+        MobileBank(store, DailyData(tmp_path / "ms")),
+        bank,
+        rng=_OnlyD0(),
+    )
+    sid = _lock(replay)
+    replay.step(sid, StepRequest(n=1))
+    seq = len(replay.get(sid).intents)
+    replay.add_intent(sid, ServerIntentCreate(kind="buy", fraction=0.25))
+    now[0] += timedelta(seconds=61)
+    with pytest.raises(PracticeError):
+        replay.undo(sid, seq)
+    now[0] -= timedelta(seconds=30)  # 31 s after: still allowed
+    session = replay.undo(sid, seq)
+    assert len(session.intents) == seq

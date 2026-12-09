@@ -55,12 +55,16 @@ interface DragState {
   y: number;
   sx: number; // where the finger went down
   sy: number;
-  moved: boolean; // went past TAP_SLOP once: a real drag
+  moved: boolean; // went past the tap slop once: a real drag
+  slop: number;
+  offset: number; // line y − finger y at the press: the line moves with the finger, no jump
 }
 
 /** A line press that never moves this far is a tap, not a drop (a jittery tap on the
- * position line must not turn into a TP at the rounded average). */
-const TAP_SLOP = 6;
+ * position line must not turn into a TP; a slipped tap must not leave a limit).
+ * Touch 12px: 6px ≈ 1mm on a 2.4× phone was too tight (mini emulator, 12/9). */
+const TAP_SLOP_TOUCH = 12;
+const TAP_SLOP_MOUSE = 5;
 
 interface Handle {
   line: Line;
@@ -73,7 +77,6 @@ export const css = (name: string): string =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 const LONG_PRESS_MS = 480;
-const CHIP_HEIGHT = 30;
 /** 빠른 주문선: this many px below (buy) / above (sell) the current price. */
 const QUICK_GAP = 30;
 const LONG_PRESS_SLOP = 10;
@@ -429,7 +432,21 @@ export class ChartView {
     e.stopPropagation();
     this.pressEnd();
     this.hooks.onDragStart();
-    this.drag = { handle, origin: handle.line.price, pointer: e.pointerId, last: null, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false };
+    const top = this.box.getBoundingClientRect().top;
+    const lineY = this.candles.priceToCoordinate(handle.line.price);
+    this.drag = {
+      handle,
+      origin: handle.line.price,
+      pointer: e.pointerId,
+      last: null,
+      x: e.clientX,
+      y: e.clientY,
+      sx: e.clientX,
+      sy: e.clientY,
+      moved: false,
+      slop: e.pointerType === "mouse" ? TAP_SLOP_MOUSE : TAP_SLOP_TOUCH,
+      offset: lineY == null ? 0 : lineY - (e.clientY - top),
+    };
     try {
       handle.el.setPointerCapture(e.pointerId);
     } catch {
@@ -458,10 +475,12 @@ export class ChartView {
   private dragAt(drag: DragState, clientX: number, clientY: number): void {
     drag.x = clientX;
     drag.y = clientY;
-    if (Math.hypot(clientX - drag.sx, clientY - drag.sy) > TAP_SLOP) drag.moved = true;
+    if (Math.hypot(clientX - drag.sx, clientY - drag.sy) > drag.slop) drag.moved = true;
     const rect = this.box.getBoundingClientRect();
-    const y = clientY - rect.top;
-    const raw = this.snap?.(y) ?? this.candles.coordinateToPrice(y);
+    const finger = clientY - rect.top;
+    const y = finger + drag.offset;
+    // until it is a real drag the line stays put (a press only shows what it is)
+    const raw = drag.moved ? (this.snap?.(y) ?? this.candles.coordinateToPrice(y)) : drag.origin;
     if (raw == null) return;
     const text = this.hooks.describe(drag.handle.line, raw, drag.origin);
     drag.last = text;
@@ -845,6 +864,84 @@ export class ChartView {
     }
   }
 
+  /**
+   * Chips never hide each other (mini 12/9: a crowded position chip was fully covered and a
+   * press on what was visible of it grabbed a limit line). Quick chips sit on the left edge;
+   * order chips by the price axis, staggered sideways, and when there is no room they move
+   * up/down to a free spot with a tick back to their line. Only chips take presses.
+   */
+  private placeChips(axis: number, paneHeight: number): void {
+    const width = this.box.clientWidth;
+    type Box = { l: number; r: number; t: number; b: number };
+    const taken: Box[] = [];
+    const shown: { handle: Handle; y: number }[] = [];
+    for (const handle of this.handles.values()) {
+      const y = this.candles.priceToCoordinate(handle.line.price);
+      if (y == null || y < -4 || y > paneHeight + 4) {
+        handle.el.hidden = true;
+        continue;
+      }
+      handle.el.hidden = false;
+      const ys = String(Math.round(y));
+      if (handle.el.dataset.y !== ys) handle.el.dataset.y = ys;
+      const ps = String(handle.line.price);
+      if (handle.el.dataset.price !== ps) handle.el.dataset.price = ps;
+      shown.push({ handle, y });
+    }
+    const put = (handle: Handle, top: number, right: number, lineY: number) => {
+      handle.el.style.top = `${top}px`;
+      handle.el.style.right = `${right}px`;
+      const off = Math.round(lineY - top);
+      handle.el.classList.toggle("off", off !== 0);
+      if (off !== 0) {
+        handle.el.style.setProperty("--ct", `${off > 0 ? 0 : off}px`);
+        handle.el.style.setProperty("--ch", `${Math.abs(off)}px`);
+      }
+    };
+    const size = (handle: Handle) => {
+      const chip = handle.el.firstElementChild as HTMLElement | null;
+      return { w: chip?.offsetWidth ?? 120, h: chip?.offsetHeight ?? 26 };
+    };
+    // the line in the hand and the quick chips keep their spot
+    for (const { handle, y } of shown) {
+      const dragging = this.drag?.handle === handle;
+      if (!handle.line.quick && !dragging) continue;
+      const { w, h } = size(handle);
+      put(handle, y, axis, y);
+      if (dragging) continue; // on top of everything (z-index), others need not dodge it
+      taken.push({ l: 6, r: 6 + w, t: y - h / 2, b: y + h / 2 });
+    }
+    const rest = shown.filter(({ handle }) => !handle.line.quick && this.drag?.handle !== handle).sort((a, b) => a.y - b.y);
+    for (const { handle, y } of rest) {
+      const { w, h } = size(handle);
+      let done = false;
+      for (let k = 0; k <= 8 && !done; k++) {
+        const dy = k === 0 ? 0 : (k % 2 ? 1 : -1) * Math.ceil(k / 2) * (h + 3);
+        const top = y + dy;
+        if (top - h / 2 < 0 || top + h / 2 > paneHeight) continue;
+        let right = axis;
+        for (let step = 0; step < 4; step++) {
+          const r = width - right - 6;
+          const box = { l: r - w, r, t: top - h / 2, b: top + h / 2 };
+          if (box.l < 2) break;
+          const clash = taken.filter((o) => box.l < o.r + 4 && box.r + 4 > o.l && box.t < o.b + 2 && box.b + 2 > o.t);
+          if (!clash.length) {
+            taken.push(box);
+            put(handle, top, right, y);
+            done = true;
+            break;
+          }
+          // slide left past the chips in the way
+          right = width - Math.min(...clash.map((o) => o.l)) + 6;
+        }
+      }
+      if (!done) {
+        put(handle, y, axis, y);
+        taken.push({ l: width - axis - 6 - w, r: width - axis - 6, t: y - h / 2, b: y + h / 2 });
+      }
+    }
+  }
+
   private frame(): void {
     let axis = 56;
     let timeAxis = 28;
@@ -867,40 +964,7 @@ export class ChartView {
     const curY = cur == null ? null : this.candles.priceToCoordinate(cur);
     this.layer.dataset.current = cur == null ? "" : String(cur);
     this.layer.dataset.currentY = curY == null ? "" : String(Math.round(curY));
-    // Chips closer than one chip height are staggered sideways (small phones).
-    const placed: { y: number; right: number; width: number }[] = [];
-    const shown = [...this.handles.values()]
-      .map((handle) => ({ handle, y: this.candles.priceToCoordinate(handle.line.price) }))
-      .sort((a, b) => (a.y ?? 0) - (b.y ?? 0));
-    for (const { handle, y } of shown) {
-      if (y == null || y < -4 || y > paneHeight + 4) {
-        handle.el.hidden = true;
-        continue;
-      }
-      handle.el.hidden = false;
-      const ys = String(Math.round(y));
-      if (handle.el.dataset.y !== ys) handle.el.dataset.y = ys;
-      const ps = String(handle.line.price);
-      if (handle.el.dataset.price !== ps) handle.el.dataset.price = ps;
-      if (handle.line.quick) {
-        // chip on the left edge: never in the way of the order chips by the price axis
-        handle.el.style.top = `${y}px`;
-        handle.el.style.right = `${axis}px`;
-        continue;
-      }
-      const width = (handle.el.firstElementChild as HTMLElement | null)?.offsetWidth ?? 120;
-      let right = axis;
-      for (const other of placed) {
-        if (Math.abs(other.y - y) < CHIP_HEIGHT && right < other.right + other.width + 6) {
-          right = other.right + other.width + 6;
-        }
-      }
-      // never pushed off the left edge (small phones): overlap instead
-      right = Math.min(right, Math.max(axis, this.box.clientWidth - width - 8));
-      placed.push({ y, right, width: width + 6 });
-      handle.el.style.top = `${y}px`;
-      handle.el.style.right = `${right}px`;
-    }
+    this.placeChips(axis, paneHeight);
     const last = this.data[this.data.length - 1];
     const prev = this.data[this.data.length - 2];
     const scale = this.chart.timeScale();

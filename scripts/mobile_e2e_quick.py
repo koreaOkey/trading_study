@@ -162,12 +162,14 @@ class Run:
         """The current price sits halfway between the two 빠른 주문선 (±30px)."""
         return (self.grip(".handle.buy.quick .chip")[1] + self.grip(".handle.sell.quick .chip")[1]) / 2
 
-    def drag_to(self, sel: str, y: float, shot: str | None = None, release: bool = True) -> str | None:
+    def drag_to(self, sel: str, y: float, shot: str | None = None, release: bool = True, probe: Any = None) -> str | None:
         a = self.grip(sel)
         b = (a[0], y)
         self.f.down(a)
         self.f.move(a, b)
         time.sleep(0.25)
+        if probe:
+            probe()
         bub = self.page.locator(".bubble")
         text = bub.inner_text() if bub.count() and bub.is_visible() else None
         if shot:
@@ -176,6 +178,12 @@ class Run:
             self.f.up()
             time.sleep(1.4)
         return text
+
+    def top_at_chip(self, sel: str) -> bool:
+        """Is the chip itself what a finger at its middle would press?"""
+        return bool(self.page.locator(sel).first.evaluate(
+            "(c) => { const r = c.getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h && c.contains(h); }"
+        ))
 
     def peek(self, sel: str, dy: float) -> str | None:
         """Move a line a little, read the bubble, put it back (no order)."""
@@ -237,7 +245,9 @@ def flow(r: Run, market: str) -> None:
 
     # ── 1) 빠른 매수선을 위로 끌어 현재가를 넘김 → 바로 매수
     cy = r.current_y()
-    bub = r.drag_to(".handle.buy.quick .chip", cy - 28, shot="buy-drag-up")
+    on_top: list[bool] = []
+    bub = r.drag_to(".handle.buy.quick .chip", cy - 28, shot="buy-drag-up", probe=lambda: on_top.append(r.top_at_chip(".handle.on .chip")))
+    r.check("[mini 4] 끄는 빠른 매수 칩이 맨 위(빠른 매도 칩에 안 가림)", on_top == [True], on_top)
     r.check("매수 끌기 말풍선 '놓으면 지금 매수'", bub is not None and "놓으면 지금 매수" in bub, bub)
     s = r.session()
     live = s["live"]
@@ -249,6 +259,31 @@ def flow(r: Run, market: str) -> None:
     )
     r.check("되돌리기 토스트", page.locator("#toast.show").count() == 1 and "되돌리기" in (page.locator("#toast").text_content() or ""))
     r.shot("bought")
+    # [mini 1] 사라진 체결 토스트의 '되돌리기'가 눌리면 안 된다 (몇 분 전 체결이 취소됐었다)
+    act = page.locator("#toast .toast-act")
+    if act.count():
+        ab = act.bounding_box()
+        assert ab is not None
+        spot = (ab["x"] + ab["width"] / 2, ab["y"] + ab["height"] / 2)
+        time.sleep(3.6)
+        under = page.evaluate("([x, y]) => { const h = document.elementFromPoint(x, y); return h ? (h.closest('#toast') ? 'toast' : h.tagName + '.' + h.className) : null; }", list(spot))
+        r.check("[mini 1] 토스트 사라진 뒤 그 자리는 토스트가 아님", under != "toast", under)
+        before = r.session()
+        r.f.down(spot)
+        r.f.up()
+        time.sleep(1.2)
+        after = r.session()
+        r.check(
+            "[mini 1] 사라진 '되돌리기' 자리를 탭해도 체결 그대로",
+            len(after["intents"]) == len(before["intents"]) and len(after["live"]["fills"]) == len(before["live"]["fills"]),
+            {"intents": [len(before["intents"]), len(after["intents"])]},
+        )
+        # 그 탭이 시간 단위 탭이었으면 판단 봉 단위로 돌려 놓는다
+        if page.locator(".ovl .seg button.on").count():
+            page.locator(".ovl .seg button", has_text="5분").first.click() if page.locator(".ovl .seg button", has_text="5분").count() else None
+            time.sleep(1.0)
+    else:
+        r.check("[mini 1] 체결 토스트가 보였음", False)
 
     # ── 2) 봉 진행: 빠른 주문선이 현재가를 따라온다 (매수선은 아래, 매도선은 위)
     r.step(3)
@@ -280,6 +315,17 @@ def flow(r: Run, market: str) -> None:
     )
     r.shot("sold")
 
+    # ── [mini 3] 살짝 미끄러진 탭(터치 9px, 마우스 3px)은 아무 일 없음
+    live = r.live()
+    i0 = len(r.session()["intents"])
+    a = r.grip(".handle.buy.quick .chip")
+    slip = 9 if r.f.cdp else 3
+    r.f.down(a)
+    r.f.move(a, (a[0], a[1] + slip), steps=3)
+    r.f.up()
+    time.sleep(1.0)
+    r.check(f"[mini 3] {slip}px 미끄러진 탭 = 주문 없음", len(r.session()["intents"]) == i0, r.session()["intents"][i0:])
+
     # ── 4) 현재가를 안 넘기고 놓음 → 그 가격 지정가로 남음
     live = r.live()
     n0, pend0 = len(live["fills"]), {o["order_id"] for o in live["pending"]}
@@ -294,7 +340,46 @@ def flow(r: Run, market: str) -> None:
         {"added": added, "close": live["last_close"]},
     )
     r.check("지정가 선 생김", page.locator(".handle.buy:not(.quick) .chip", has_text="지정가").count() >= 1)
+    toast_text = page.locator("#toast").text_content() or ""
+    r.check("[mini 3] 끌어서 건 지정가는 '걸림 · 취소' 토스트", page.locator("#toast.show").count() == 1 and "걸림" in toast_text and "취소" in toast_text, toast_text)
     r.shot("limit-resting")
+    if page.locator("#toast.show .toast-act").count():
+        page.locator("#toast.show .toast-act").click()
+        time.sleep(1.2)
+        gone = [o for o in r.live()["pending"] if added and o["order_id"] == added[0]["order_id"]]
+        r.check("[mini 3] 토스트 '취소' → 그 지정가 취소", not gone, gone)
+        r.drag_to(".handle.buy.quick .chip", r.current_y() + 90)  # 몰림 검사용으로 다시 건다
+    if r.live()["position_units"] <= 0:  # 포지션 칩도 몰리게 (보유가 있어야 보인다)
+        r.drag_to(".handle.buy.quick .chip", r.current_y() - 28)
+    # [mini 2] 지정가 칩이 생겨 몰려도 모든 주문선 칩이 손가락으로 잡힌다 (일봉으로 더 몰리게)
+    covered = []
+    for res_name in ("일", None):
+        if res_name and page.locator(".ovl .seg button", has_text=res_name).count():
+            page.locator(".ovl .seg button", has_text=res_name).first.click()
+            time.sleep(1.5)
+        chips = page.locator(".handle:not([hidden]) .chip")
+        for i in range(chips.count()):
+            ok = chips.nth(i).evaluate(
+                """(c) => { const r = c.getBoundingClientRect(); const y = r.top + r.height / 2;
+                  for (let x = r.left + 4; x < r.right - 4; x += 4) { const h = document.elementFromPoint(x, y); if (h && c.contains(h) && !h.closest('.x')) return true; }
+                  return false; }"""
+            )
+            if not ok:
+                covered.append((res_name or "판단 봉", chips.nth(i).inner_text().replace("\n", " ")))
+        if res_name:
+            r.shot("crowded-daily")
+            if page.locator(".handle.pos .chip").count():
+                bub = r.peek(".handle.pos .chip", -24)
+                r.check("[mini 2] 몰린 곳에서 포지션 칩을 잡으면 포지션선이 잡힘", bub is not None and any(k in bub for k in ("익절", "(SL)", "손절은 현재가")), bub)
+            else:
+                r.check("[mini 2] 몰림 검사에 포지션 칩이 있음", False)
+            for label in ("5분", "1분"):
+                if page.locator(".ovl .seg button", has_text=label).count():
+                    page.locator(".ovl .seg button", has_text=label).first.click()
+                    time.sleep(1.5)
+                    break
+    r.check("[mini 2] 가려져 못 잡는 칩 없음", not covered, covered)
+    # 토스트 '취소'로 방금 건 지정가를 거둔다 (안 보이면 칩 ×)
     mine = page.locator(".handle.buy:not(.quick) .chip", has_text="지정가")
     if mine.count():
         mine.first.locator(".x").click()

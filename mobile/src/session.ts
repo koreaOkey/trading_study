@@ -15,6 +15,13 @@ import { guideSeen, showGuide } from "./guide";
 import { newTicket, renderLists, renderTicket, type Body, type TicketContext, type TicketState } from "./ticket";
 import { rebuildTimeline, thumbnail, VIEW_LABEL, ViewRecorder, type ViewItem, type ViewKind, type ViewSnap } from "./views";
 
+/** How an intent is written to the 화면 기록, and what to do when it leaves a new order. */
+interface Recorded {
+  kind: ViewKind;
+  label: string;
+  placed?: (orderId: string) => void;
+}
+
 const barSeconds = (res: string): number => (res === "W" ? 7 * 86_400 : res === "D" ? 86_400 : Number(res) * 60);
 import {
   MAX_ENTRIES,
@@ -1277,21 +1284,26 @@ export class SessionScreen {
 
   private pendingMove: { id: string; price: number } | null = null;
 
-  private intent(body: Record<string, unknown>, restore?: () => void, record?: { kind: ViewKind; label: string }): void {
+  private intent(body: Record<string, unknown>, restore?: () => void, record?: Recorded): void {
     this.stopAuto();
     this.send(body, restore, record);
   }
 
-  private send(body: Record<string, unknown>, restore?: () => void, record?: { kind: ViewKind; label: string }): void {
+  private send(body: Record<string, unknown>, restore?: () => void, record?: Recorded): void {
     void this.run(async () => {
       try {
         const seq = this.view.session.intents.length;
         const fills = this.view.session.live?.fills.length ?? 0;
+        const pending = new Set((this.view.session.live?.pending ?? []).map((o) => o.order_id));
         const view = await api<ServerView>("POST", `/sessions/${this.id}/intents`, body);
         this.apply(view);
         this.record(record?.kind ?? (body.kind as ViewKind), record?.label ?? this.intentLabel(body));
         const now = view.session.live?.fills ?? [];
         if (now.length > fills && !this.auto) this.offerUndo(seq, now.slice(fills));
+        else if (record?.placed) {
+          const added = (view.session.live?.pending ?? []).find((o) => !pending.has(o.order_id));
+          if (added) record.placed(added.order_id);
+        }
       } catch (error) {
         restore?.();
         throw error;
@@ -1511,7 +1523,15 @@ export class SessionScreen {
     const label = d.now
       ? `빠른 주문선 · 지금 ${name} ${pct(d.size)}`
       : `빠른 주문선 · 지정가 ${name} ${pct(d.size)} · ${this.space.fmt(d.price)}`;
-    const record = { kind: (d.now ? d.body.side : "place_limit") as ViewKind, label };
+    const record: Recorded = {
+      kind: (d.now ? d.body.side : "place_limit") as ViewKind,
+      label,
+      // a drag that leaves a limit says so, with 취소 (a slipped tap once left 25% limits silently)
+      placed: (id) =>
+        toastAction(`지정가 ${name} ${pct(d.size)} 걸림 · ${this.space.fmt(d.price)}`, "취소", () =>
+          this.intent({ kind: "cancel", order_id: id }),
+        5000),
+    };
     // 끄는 동안 진행 계속: play goes on and the server decides at its own cursor
     if (this.auto && prefs().dragPlay) this.send(d.body, undefined, record);
     else this.intent(d.body, undefined, record);
